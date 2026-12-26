@@ -2,7 +2,7 @@
 
 FailMatrix is an open-source, local-first Python CLI project for diagnosing GitHub pull request CI failures. The planned MVP will group repeated failures, compare them with base-branch evidence, and generate local diagnostic reports.
 
-FailMatrix collects GitHub Actions evidence, classifies failed-job logs locally, and groups supported matches within the current PR revision. Base-branch comparison and diagnostic reports are planned in the [roadmap](docs/ROADMAP.md).
+FailMatrix collects GitHub Actions evidence, classifies and groups failed-job logs locally, and compares supported failures with available base-branch CI evidence. See the [roadmap](docs/ROADMAP.md) for phase boundaries.
 
 ## Quick start
 
@@ -35,5 +35,14 @@ Fingerprints ignore common presentation and runner differences such as ANSI colo
 Grouping requires an exact fingerprint match backed by complete log evidence and a qualified test identifier or source location. A group can contain jobs from different workflows, attempts, platforms, and Python versions if their runs and attempts match the PR's current head or merge SHA. A direct run URL can be grouped only when its current PR revision is verifiable. Unknown errors, partial or missing logs, generic messages, and unverified revisions remain separate, with reasons in JSON.
 
 The CLI displays group IDs and counts. JSON includes every occurrence's workflow, run, attempt, job, source links, and a bounded excerpt. Each job attempt counts once. The unique failure count includes supported groups with one or more occurrences. Ungrouped occurrences have a separate count.
+
+For each supported group, FailMatrix looks for push runs on the PR's base branch at the exact base SHA. It checks the workflow file, job name, runner labels, and step execution before comparing results. Baseline jobs must have completed before the PR job began. JSON retains comparison reasons, run and attempt links, and available matching or differing baseline evidence.
+
+- **Suspected PR regression** means each affected execution has comparable passing baseline evidence, with no conflicting or incomplete candidate evidence.
+- **Observed pre-existing failure** means a comparable baseline job had the same normalized failure fingerprint.
+- **Possible flaky behavior** means a comparable later PR attempt passed, or the same baseline run had both a passing and matching failed attempt for the same execution.
+- **Inconclusive** means the evidence did not support another verdict. Missing runs, changed workflow files, skipped steps, and inaccessible logs do not count as passes. Ungrouped failures are not attributed.
+
+Baseline discovery is capped at ten runs, three attempts per run, 80 HTTP requests, and 4 MiB of log data per invocation, with a 1 MiB cap per log. Metadata and log classifications are cached within the invocation. No reruns are triggered. Fine-grained tokens also need Contents read access to verify workflow files.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development checks and [LICENSE](LICENSE) for the Apache 2.0 license.
