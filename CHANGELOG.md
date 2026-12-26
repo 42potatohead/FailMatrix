@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0
+
 - Added terminal, Markdown, and JSON diagnostic reports with coverage and next steps.
 - Added centralized secret redaction, control-sequence sanitization, and stricter GitHub request and download limits.
 
