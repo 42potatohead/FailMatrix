@@ -8,7 +8,10 @@ from dataclasses import dataclass, replace
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?Z?[ \t]")
 _LOCATION = re.compile(r"^([\w./\\-]+\.[\w]+):\d+(?::\d+)?(?=[:\s])")
-_RUNNER_PATH = re.compile(r"(?:/home/runner/work/|/Users/runner/work/)[^/\s]+/[^/\s]+/")
+_RUNNER_PATH = re.compile(
+    r"(?:/home/runner/work/|/Users/runner/work/|[A-Za-z]:[/\\]a[/\\])"
+    r"[^/\\\s]+[/\\][^/\\\s]+[/\\]"
+)
 _EXCEPTION = re.compile(
     r"^(?P<type>(?:[\w]+\.)*[A-Z]\w*(?:Error|Exception|Failure)|Error|Exception)"
     r"(?::\s*(?P<message>.*))?$"
@@ -114,6 +117,7 @@ class Classification:
     stack_trace: tuple[str, ...] = ()
     failed_step: str | None = None
     fingerprint: str | None = None
+    primary_test_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -143,7 +147,7 @@ def _fingerprint(finding: _Finding, test_id: str | None) -> str:
             if finding.trace[0].startswith("Traceback")
             else finding.trace[0]
         )
-        site = _RUNNER_PATH.sub("", frame.strip())
+        site = _RUNNER_PATH.sub("", frame.strip()).replace("\\", "/")
         site = re.sub(r", line \d+|(?<=\w):\d+:\d+(?=\)|$)", "", site)
     fields = [finding.category, test_id, finding.exception, message, site]
     canonical = json.dumps(fields, ensure_ascii=True, separators=(",", ":"))
@@ -275,4 +279,5 @@ def classify_log(
         finding.trace,
         finding.step,
         _fingerprint(finding, primary_test),
+        primary_test,
     )

@@ -8,8 +8,8 @@ from typing import Annotated
 import httpx
 import typer
 
-from failmatrix.classification import Classification, classify_log
-from failmatrix.github import GitHubClient, GitHubError, Job, github_token, parse_target
+from failmatrix.github import GitHubClient, GitHubError, github_token, parse_target
+from failmatrix.grouping import group_failures
 
 app = typer.Typer(
     help="Collect GitHub Actions evidence for pull request CI diagnostics.",
@@ -29,18 +29,6 @@ def version() -> None:
     typer.echo(f"failmatrix {package_version('failmatrix')}")
 
 
-def _classify_job(job: Job) -> Classification:
-    failed_step = next(
-        (
-            step["name"]
-            for step in job.metadata.get("steps") or []
-            if step.get("conclusion") in {"failure", "timed_out"} and step.get("name")
-        ),
-        None,
-    )
-    return classify_log(job.log, job.log_status, failed_step)
-
-
 @app.command()
 def ingest(
     url: Annotated[
@@ -50,7 +38,7 @@ def ingest(
         bool,
         typer.Option(
             "--json",
-            help="Write evidence, downloaded logs and classifications as JSON.",
+            help="Write evidence, downloaded logs, classifications and groups as JSON.",
         ),
     ] = False,
     anonymous: Annotated[
@@ -70,13 +58,20 @@ def ingest(
         typer.echo(f"Error: {error}", err=True)
         raise typer.Exit(1) from None
 
+    grouping, classifications = group_failures(evidence)
     if json_output:
         payload = asdict(evidence)
-        for run, record in zip(evidence.runs, payload["runs"], strict=True):
-            for attempt, item in zip(run.attempts, record["attempts"], strict=True):
-                for job, job_record in zip(attempt.jobs, item["jobs"], strict=True):
-                    if job.log_status != "not_requested":
-                        job_record["classification"] = asdict(_classify_job(job))
+        for run in payload["runs"]:
+            for attempt in run["attempts"]:
+                for job in attempt["jobs"]:
+                    key = (
+                        run["metadata"]["id"],
+                        attempt["number"],
+                        job["metadata"]["id"],
+                    )
+                    if key in classifications:
+                        job["classification"] = asdict(classifications[key])
+        payload["grouping"] = asdict(grouping)
         typer.echo(json.dumps(payload, ensure_ascii=True))
         return
     if evidence.pull_request:
@@ -93,10 +88,17 @@ def ingest(
     for status in sorted({job.log_status for job in jobs} - {"not_requested"}):
         count = sum(job.log_status == status for job in jobs)
         typer.echo(f"Logs {status.replace('_', ' ')}: {count}")
-    for job in jobs:
-        if job.log_status != "not_requested":
-            classification = _classify_job(job)
-            category = classification.category or "insufficient evidence"
-            typer.echo(f"Job {job.metadata['id']}: {category} ({job.log_status})")
+    for (_, _, job_id), classification in classifications.items():
+        category = classification.category or "insufficient evidence"
+        typer.echo(f"Job {job_id}: {category} ({classification.evidence_status})")
+    typer.echo(
+        f"Failure grouping: {grouping.occurrence_count} occurrences, "
+        f"{grouping.unique_failure_count} unique supported failures, "
+        f"{grouping.ungrouped_occurrence_count} ungrouped."
+    )
+    for group in grouping.groups:
+        typer.echo(
+            f"{group.group_id}  {group.category}  {group.occurrence_count} occurrences"
+        )
     for note in evidence.notes:
         typer.echo(note, err=True)

@@ -2,7 +2,7 @@
 
 FailMatrix is an open-source, local-first Python CLI project for diagnosing GitHub pull request CI failures. The planned MVP will group repeated failures, compare them with base-branch evidence, and generate local diagnostic reports.
 
-FailMatrix collects GitHub Actions evidence directly from a pull request or workflow run and classifies individual failed-job logs locally. Failure grouping, base-branch comparison, and diagnostic reports are planned in the [roadmap](docs/ROADMAP.md).
+FailMatrix collects GitHub Actions evidence, classifies failed-job logs locally, and groups supported matches within the current PR revision. Base-branch comparison and diagnostic reports are planned in the [roadmap](docs/ROADMAP.md).
 
 ## Quick start
 
@@ -31,5 +31,9 @@ The default output summarizes collection. Use `--json` to retain metadata and an
 The summary shows a category for each ingested failed job with enough log evidence. JSON includes the chosen error, detected test identifiers, exception type, stack trace, step context, and a deterministic fingerprint where available. Categories cover test, build, dependency, network, resource, timeout, lint, typecheck, configuration, permission, and unknown errors. Signs of a failure must appear in the log. A job with only an exit-code wrapper, missing logs, or unsupported content has no category or fingerprint. A partial log can yield a classification from complete lines, with its partial status preserved.
 
 Fingerprints ignore common presentation and runner differences such as ANSI colors, timestamps, runner checkout roots, and stack trace line offsets. Test identifiers, meaningful error text, and stack locations distinguish failures. The parser uses local rules, so logs from unfamiliar tools may have little classifiable evidence.
+
+Grouping requires an exact fingerprint match backed by complete log evidence and a qualified test identifier or source location. A group can contain jobs from different workflows, attempts, platforms, and Python versions if their runs and attempts match the PR's current head or merge SHA. A direct run URL can be grouped only when its current PR revision is verifiable. Unknown errors, partial or missing logs, generic messages, and unverified revisions remain separate, with reasons in JSON.
+
+The CLI displays group IDs and counts. JSON includes every occurrence's workflow, run, attempt, job, source links, and a bounded excerpt. Each job attempt counts once. The unique failure count includes supported groups with one or more occurrences. Ungrouped occurrences have a separate count.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development checks and [LICENSE](LICENSE) for the Apache 2.0 license.
