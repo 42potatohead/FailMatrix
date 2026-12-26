@@ -16,6 +16,6 @@ Typer provides the CLI and Rich handles terminal presentation. A dedicated HTTPX
 4. **Failure grouping.** Group exact, supported fingerprints within a PR revision and retain each occurrence with source references.
 5. **Regression attribution.** Compare supported failure groups against bounded, comparable CI evidence at the PR base revision and expose verdicts with source references.
 
-Dedicated diagnostic reporting is outside Phase 5.
+6. **Reporting and security.** Render terminal, Markdown, and JSON reports with evidence, coverage limits, and next steps. Redact credentials and sanitize untrusted content before analysis and rendering.
 
 The MVP is local-first, with no mandatory LLM, database server, frontend, Docker, or cloud infrastructure. GitHub writes, automated fixes, and non-GitHub CI providers are outside the MVP.
