@@ -1,0 +1,209 @@
+"""Build and render a local report from collected evidence."""
+
+import re
+from collections import Counter
+from dataclasses import asdict
+from html import escape
+from typing import Any
+
+from failmatrix.attribution import Attribution
+from failmatrix.classification import Classification
+from failmatrix.github import FAILED, Evidence
+from failmatrix.grouping import Grouping, JobKey
+from failmatrix.security import Redactor, github_source_url
+
+Report = dict[str, Any]
+
+_NEXT_STEPS = {
+    "suspected PR regression": "Reproduce the job and inspect related PR changes.",
+    "observed pre-existing failure": "Review the linked base failure for context.",
+    "possible flaky behavior": "Compare attempts for intermittent dependencies.",
+    "inconclusive": "Verify workflow compatibility and collect accessible logs.",
+}
+
+
+def build_report(
+    evidence: Evidence,
+    grouping: Grouping,
+    classifications: dict[JobKey, Classification],
+    attribution: Attribution,
+    redactor: Redactor,
+) -> Report:
+    payload = asdict(evidence)
+    payload["grouping"] = asdict(grouping)
+    payload["attribution"] = asdict(attribution)
+    log_counts: Counter[str] = Counter()
+    attempts = jobs = failed_runs_without_checks = 0
+    for run in payload["runs"]:
+        failed_checks = 0
+        attempts += len(run["attempts"])
+        for attempt in run["attempts"]:
+            jobs += len(attempt["jobs"])
+            for job in attempt["jobs"]:
+                key = (run["metadata"]["id"], attempt["number"], job["metadata"]["id"])
+                result = classifications.get(key)
+                if result is not None:
+                    failed_checks += 1
+                    job["classification"] = asdict(result)
+                    log_counts[result.evidence_status] += 1
+        if run["metadata"].get("conclusion") in FAILED and not failed_checks:
+            failed_runs_without_checks += 1
+    verdicts = payload["attribution"]["verdicts"]
+    for verdict in verdicts:
+        verdict["recommended_next_step"] = _NEXT_STEPS[verdict["verdict"]]
+
+    failed_runs = sum(run.metadata.get("conclusion") in FAILED for run in evidence.runs)
+    incomplete = (
+        bool(evidence.notes)
+        or not evidence.runs
+        or not jobs
+        or bool(failed_runs_without_checks)
+        or any(run.metadata.get("status") != "completed" for run in evidence.runs)
+        or any(status != "downloaded" for status in log_counts)
+        or bool(grouping.ungrouped)
+        or any(item["verdict"] == "inconclusive" for item in verdicts)
+    )
+    next_steps = []
+    if incomplete:
+        next_steps.append(
+            "Review collection notes and verify access to failed-job logs."
+        )
+    if not evidence.runs:
+        next_steps.append(
+            "Check the PR workflow status or supply a specific Actions run URL."
+        )
+    payload["summary"] = {
+        "run_count": len(evidence.runs),
+        "attempt_count": attempts,
+        "job_count": jobs,
+        "failed_check_count": len(classifications),
+        "failed_run_count": failed_runs,
+        "failed_runs_without_checks": failed_runs_without_checks,
+        "unique_failure_count": grouping.unique_failure_count,
+        "ungrouped_occurrence_count": grouping.ungrouped_occurrence_count,
+        "log_status_counts": dict(sorted(log_counts.items())),
+        "analysis_status": "incomplete"
+        if incomplete
+        else "complete_for_collected_runs",
+        "recommended_next_steps": next_steps,
+    }
+    return redactor.data(payload)
+
+
+def _inline(value: object, *, markdown: bool) -> str:
+    text = " ".join(str(value).split())
+    if not markdown:
+        return text
+    return re.sub(r"([\\\x60*_{}\[\]()!#:|~])", r"\\\1", escape(text, quote=False))
+
+
+def render_text(report: Report, *, markdown: bool = False) -> str:
+    """Render human-readable terminal or safely escaped Markdown output."""
+    summary = report["summary"]
+
+    def inline(value: object) -> str:
+        return _inline(value, markdown=markdown)
+
+    def source(label: str, value: str | None) -> str:
+        url = github_source_url(value or "")
+        if not url:
+            return label
+        return f"[{label}]({url})" if markdown else f"{label} {url}"
+
+    lines = ["# FailMatrix CI report" if markdown else "FailMatrix CI report", ""]
+    pr = report["pull_request"]
+    if pr:
+        lines.append(
+            f"PR {inline('#' + str(pr['number']))}  "
+            f"head {inline(pr['head']['sha'])}  base {inline(pr['base']['sha'])}"
+        )
+    lines.extend(
+        [
+            f"Collected {summary['run_count']} runs, "
+            f"{summary['attempt_count']} attempts, "
+            f"{summary['job_count']} jobs.",
+            f"Failed checks observed: {summary['failed_check_count']} job attempts "
+            f"across {summary['failed_run_count']} failed workflows.",
+        ]
+    )
+    if summary["analysis_status"] == "incomplete":
+        lines.append("Analysis incomplete. Counts cover collected evidence only.")
+    if summary["failed_runs_without_checks"]:
+        count = summary["failed_runs_without_checks"]
+        lines.append(f"Failed workflows without recorded failed checks: {count}.")
+    for status, count in summary["log_status_counts"].items():
+        lines.append(f"Logs {inline(status.replace('_', ' '))}: {count}")
+
+    grouping = report["grouping"]
+    lines.extend(
+        [
+            "",
+            f"Failure grouping: {grouping['occurrence_count']} occurrences, "
+            f"{grouping['unique_failure_count']} unique supported failures, "
+            f"{grouping['ungrouped_occurrence_count']} ungrouped.",
+        ]
+    )
+    verdicts = {item["group_id"]: item for item in report["attribution"]["verdicts"]}
+    for group in grouping["groups"]:
+        heading = (
+            f"{group['group_id']}  {group['category']}  "
+            f"{group['occurrence_count']} occurrences"
+        )
+        lines.extend(["", f"## {heading}" if markdown else heading, ""])
+        verdict = verdicts.get(group["group_id"])
+        if verdict:
+            lines.extend([f"Attribution: {inline(verdict['verdict'])}", ""])
+            lines.extend(f"- {inline(reason)}" for reason in verdict["reasons"])
+        for job in group["occurrences"]:
+            lines.append(_occurrence_text(job, inline, source, markdown=markdown))
+        if verdict:
+            for label, refs in (
+                ("Baseline", verdict["baselines"]),
+                ("PR rerun", verdict["pr_reruns"]),
+            ):
+                for ref in refs:
+                    relation = inline(ref["relation"].replace("_", " "))
+                    line = f"- {source(label, ref['url'])} · {relation}"
+                    if ref["excerpt"]:
+                        line += f" · {inline(ref['excerpt'])}"
+                    lines.append(line)
+            recommendation = inline(verdict["recommended_next_step"])
+            lines.extend(["", f"Next step: {recommendation}"])
+
+    if grouping["ungrouped"]:
+        lines.extend(
+            ["", "## Ungrouped checks" if markdown else "Ungrouped checks", ""]
+        )
+        for item in grouping["ungrouped"]:
+            line = _occurrence_text(
+                item["occurrence"], inline, source, markdown=markdown
+            )
+            lines.append(f"{line} · {inline(item['reason'].replace('_', ' '))}")
+    notes = report["notes"]
+    if notes and markdown:
+        lines.extend(["", "## Collection notes", ""])
+        lines.extend(f"- {inline(note)}" for note in notes)
+    for step in summary["recommended_next_steps"]:
+        lines.append(f"Next step: {inline(step)}")
+    return "\n".join(lines)
+
+
+def _occurrence_text(job, inline, source, *, markdown: bool) -> str:
+    category = inline(job["category"] or "insufficient evidence")
+    status = inline(job["evidence_status"])
+    label = f"Job {job['job_id']}"
+    heading = source(label, job["job_url"]) if markdown else label
+    line = f"- {heading}: {category} ({status})"
+    if not markdown:
+        line += f" · {source('source', job['job_url'])}"
+    if job["workflow_name"] or job["job_name"]:
+        identity = " / ".join(
+            name for name in (job["workflow_name"], job["job_name"]) if name
+        )
+        line += f" · {inline(identity)}"
+    line += f" · {source('attempt ' + str(job['attempt']), job['attempt_url'])}"
+    if job["failed_step"]:
+        line += f" · step {inline(job['failed_step'])}"
+    if job["evidence_excerpt"]:
+        line += f" · {inline(job['evidence_excerpt'])}"
+    return line
