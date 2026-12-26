@@ -1,0 +1,122 @@
+import json
+
+from typer.testing import CliRunner
+
+from failmatrix import cli
+from failmatrix.attribution import Attribution, Reference, Verdict
+from failmatrix.github import Attempt, Evidence, Job, Run
+
+SHA = "1" * 40
+BASE = "2" * 40
+URL = "https://github.com/org/repo/actions/runs/10"
+TOKEN = "example-opaque-token"
+
+
+def fixture(monkeypatch):
+    def collect(self, target):
+        metadata = {
+            "id": 10,
+            "head_sha": SHA,
+            "status": "completed",
+            "conclusion": "failure",
+        }
+        good = Job(
+            {
+                "id": 11,
+                "name": "\x1b[31m[click](https://evil.test)\x1b[0m\u202e <img src=x>",
+            },
+            "downloaded",
+            "FAILED tests/test_cart.py::test_item - AssertionError: expected stock",
+        )
+        missing = Job(
+            {"id": 12, "html_url": "javascript:alert(1)", "api_key": "unsafe-value"},
+            "unavailable",
+        )
+        return Evidence(
+            target,
+            {"number": 3, "head": {"sha": SHA}, "base": {"sha": BASE, "ref": "main"}},
+            [Run(metadata, [Attempt(1, metadata, [good, missing])])],
+            [f"Job 12 logs unavailable. Protected credential: {TOKEN}"],
+        )
+
+    def attribute(evidence, grouping, github):
+        reference = Reference(
+            9,
+            1,
+            19,
+            42,
+            BASE,
+            "https://github.com/org/repo/actions/runs/9/job/19",
+            "matching_baseline_failure",
+            excerpt=f"Evidence contained {TOKEN}",
+        )
+        verdict = Verdict(
+            grouping.groups[0].group_id,
+            "observed pre-existing failure",
+            ["A comparable baseline reproduced the failure."],
+            [reference],
+            [],
+        )
+        return Attribution(BASE, "main", [verdict], grouping.ungrouped_occurrence_count)
+
+    monkeypatch.setattr(cli.GitHubClient, "collect", collect)
+    monkeypatch.setattr(cli, "attribute_failures", attribute)
+    monkeypatch.setattr(cli, "github_token", lambda: TOKEN)
+
+
+def test_terminal_report_explains_incomplete_analysis_and_next_steps(monkeypatch):
+    fixture(monkeypatch)
+    result = CliRunner().invoke(cli.app, ["ingest", URL])
+    assert result.exit_code == 0
+    assert "Failed checks observed: 2 job attempts" in result.stdout
+    assert "Analysis incomplete" in result.stdout
+    assert "Logs unavailable: 1" in result.stdout
+    assert "observed pre-existing failure" in result.stdout
+    assert "https://github.com/org/repo/actions/runs/9/job/19" in result.stdout
+    assert "Review the linked base failure" in result.stdout
+    assert "Job 12 logs unavailable" in result.stderr
+    assert TOKEN not in result.output
+    assert "\x1b" not in result.output and "\u202e" not in result.output
+
+
+def test_markdown_escapes_untrusted_content_and_keeps_github_links(monkeypatch):
+    fixture(monkeypatch)
+    result = CliRunner().invoke(cli.app, ["ingest", "--format", "markdown", URL])
+    assert result.exit_code == 0
+    assert result.stderr == ""
+    assert result.stdout.startswith("# FailMatrix CI report")
+    assert (
+        "[Job 11](https://github.com/org/repo/actions/runs/10/job/11)" in result.stdout
+    )
+    assert (
+        "[Baseline](https://github.com/org/repo/actions/runs/9/job/19)" in result.stdout
+    )
+    assert "[click](https://evil.test)" not in result.stdout
+    assert "javascript:" not in result.stdout
+    assert "&lt;img src=x&gt;" in result.stdout
+    assert "## Collection notes" in result.stdout
+    assert TOKEN not in result.stdout
+
+
+def test_json_formats_preserve_schema_and_redact_all_nested_evidence(monkeypatch):
+    fixture(monkeypatch)
+    legacy = CliRunner().invoke(cli.app, ["ingest", "--json", URL])
+    explicit = CliRunner().invoke(cli.app, ["ingest", "--format", "json", URL])
+    assert legacy.exit_code == explicit.exit_code == 0
+    for value in [TOKEN, "unsafe-value", "\\u001b", "\\u202e"]:
+        assert value not in legacy.stdout
+    report = json.loads(legacy.stdout)
+    assert report == json.loads(explicit.stdout)
+    assert report["summary"]["failed_check_count"] == 2
+    assert report["summary"]["analysis_status"] == "incomplete"
+    assert report["grouping"]["unique_failure_count"] == 1
+    verdict = report["attribution"]["verdicts"][0]
+    assert verdict["recommended_next_step"].startswith("Review")
+    assert verdict["baselines"][0]["excerpt"] == "Evidence contained [redacted]"
+    assert report["runs"][0]["attempts"][0]["jobs"][0]["classification"]["fingerprint"]
+
+
+def test_invalid_format_does_not_echo_input():
+    result = CliRunner().invoke(cli.app, ["ingest", "--format", TOKEN, URL])
+    assert result.exit_code == 1
+    assert TOKEN not in result.output
