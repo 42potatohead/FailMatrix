@@ -8,7 +8,8 @@ from typing import Annotated
 import httpx
 import typer
 
-from failmatrix.github import GitHubClient, GitHubError, github_token, parse_target
+from failmatrix.classification import Classification, classify_log
+from failmatrix.github import GitHubClient, GitHubError, Job, github_token, parse_target
 
 app = typer.Typer(
     help="Collect GitHub Actions evidence for pull request CI diagnostics.",
@@ -28,6 +29,18 @@ def version() -> None:
     typer.echo(f"failmatrix {package_version('failmatrix')}")
 
 
+def _classify_job(job: Job) -> Classification:
+    failed_step = next(
+        (
+            step["name"]
+            for step in job.metadata.get("steps") or []
+            if step.get("conclusion") in {"failure", "timed_out"} and step.get("name")
+        ),
+        None,
+    )
+    return classify_log(job.log, job.log_status, failed_step)
+
+
 @app.command()
 def ingest(
     url: Annotated[
@@ -36,7 +49,8 @@ def ingest(
     json_output: Annotated[
         bool,
         typer.Option(
-            "--json", help="Write evidence as JSON, including downloaded logs."
+            "--json",
+            help="Write evidence, downloaded logs and classifications as JSON.",
         ),
     ] = False,
     anonymous: Annotated[
@@ -57,7 +71,13 @@ def ingest(
         raise typer.Exit(1) from None
 
     if json_output:
-        typer.echo(json.dumps(asdict(evidence), ensure_ascii=True))
+        payload = asdict(evidence)
+        for run, record in zip(evidence.runs, payload["runs"], strict=True):
+            for attempt, item in zip(run.attempts, record["attempts"], strict=True):
+                for job, job_record in zip(attempt.jobs, item["jobs"], strict=True):
+                    if job.log_status != "not_requested":
+                        job_record["classification"] = asdict(_classify_job(job))
+        typer.echo(json.dumps(payload, ensure_ascii=True))
         return
     if evidence.pull_request:
         pr = evidence.pull_request
@@ -73,5 +93,10 @@ def ingest(
     for status in sorted({job.log_status for job in jobs} - {"not_requested"}):
         count = sum(job.log_status == status for job in jobs)
         typer.echo(f"Logs {status.replace('_', ' ')}: {count}")
+    for job in jobs:
+        if job.log_status != "not_requested":
+            classification = _classify_job(job)
+            category = classification.category or "insufficient evidence"
+            typer.echo(f"Job {job.metadata['id']}: {category} ({job.log_status})")
     for note in evidence.notes:
         typer.echo(note, err=True)

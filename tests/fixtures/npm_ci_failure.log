@@ -1,0 +1,8 @@
+##[group]Run npm ci
+npm warn deprecated dependency
+Retrying connection refused
+npm error code ERR_MODULE_NOT_FOUND
+Error: Cannot find module '@example/compiler'
+    at resolve (/home/runner/work/ui/ui/build/resolve.js:31:2)
+    at compile (/home/runner/work/ui/ui/build/index.js:80:4)
+##[error]Process completed with exit code 1.

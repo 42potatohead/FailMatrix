@@ -2,7 +2,7 @@
 
 FailMatrix is an open-source, local-first Python CLI project for diagnosing GitHub pull request CI failures. The planned MVP will group repeated failures, compare them with base-branch evidence, and generate local diagnostic reports.
 
-FailMatrix can collect GitHub Actions evidence directly from a pull request or workflow run. Failure grouping, base-branch comparison, and diagnostic reports are planned in the [roadmap](docs/ROADMAP.md).
+FailMatrix collects GitHub Actions evidence directly from a pull request or workflow run and classifies individual failed-job logs locally. Failure grouping, base-branch comparison, and diagnostic reports are planned in the [roadmap](docs/ROADMAP.md).
 
 ## Quick start
 
@@ -27,5 +27,9 @@ FailMatrix uses `GH_TOKEN`, then `GITHUB_TOKEN`, then the active `gh` login for 
 PR ingestion searches the base repository for runs associated with the current head and available merge SHA, including runs GitHub omits from the PR list on fork workflows. GitHub may omit associations or runs created for other commits. Run URLs collect available attempts, and an `/attempts/N` suffix selects one attempt. Incomplete runs return the evidence available at collection time. Listings stop at ten pages per query and indicate when a limit may have hidden results.
 
 The default output summarizes collection. Use `--json` to retain metadata and any downloaded failed-job logs locally. Downloads are capped at 1 MiB per job and 10 MiB per invocation. The evidence records truncated, unavailable, and skipped logs. Treat JSON files as private when they contain private metadata or CI logs.
+
+The summary shows a category for each ingested failed job with enough log evidence. JSON includes the chosen error, detected test identifiers, exception type, stack trace, step context, and a deterministic fingerprint where available. Categories cover test, build, dependency, network, resource, timeout, lint, typecheck, configuration, permission, and unknown errors. Signs of a failure must appear in the log. A job with only an exit-code wrapper, missing logs, or unsupported content has no category or fingerprint. A partial log can yield a classification from complete lines, with its partial status preserved.
+
+Fingerprints ignore common presentation and runner differences such as ANSI colors, timestamps, runner checkout roots, and stack trace line offsets. Test identifiers, meaningful error text, and stack locations distinguish failures. The parser uses local rules, so logs from unfamiliar tools may have little classifiable evidence.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development checks and [LICENSE](LICENSE) for the Apache 2.0 license.

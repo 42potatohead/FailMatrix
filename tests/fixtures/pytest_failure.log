@@ -1,0 +1,10 @@
+2026-12-26T12:00:00.0000000Z ##[group]Run pytest -q
+2026-12-26T12:00:00.1000000Z Warning: Connection refused for optional telemetry
+2026-12-26T12:00:00.2000000Z ______ test_checkout ______
+2026-12-26T12:00:00.3000000Z Traceback (most recent call last):
+2026-12-26T12:00:00.4000000Z   File "/home/runner/work/shop/shop/tests/test_cart.py", line 42, in test_checkout
+2026-12-26T12:00:00.5000000Z E   AssertionError: expected 200, got 503
+2026-12-26T12:00:00.6000000Z FAILED tests/test_cart.py::test_checkout - AssertionError: expected 200, got 503
+2026-12-26T12:00:00.7000000Z ##[error]Process completed with exit code 1.
+2026-12-26T12:00:00.8000000Z Post job cleanup.
+2026-12-26T12:00:00.9000000Z Error: permission denied
