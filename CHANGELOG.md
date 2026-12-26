@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added terminal, Markdown, and JSON diagnostic reports with coverage and next steps.
+- Added centralized secret redaction, control-sequence sanitization, and stricter GitHub request and download limits.
+
 - Attribute supported failure groups using comparable CI evidence at the exact base revision.
 
 - Group exact, supported failure fingerprints within one PR revision and preserve job and workflow evidence for every occurrence.
