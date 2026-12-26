@@ -14,6 +14,8 @@ Typer provides the CLI and Rich handles terminal presentation. A dedicated HTTPX
 2. **Evidence collection.** Resolve a PR and its base branch and retrieve bounded GitHub Actions failure evidence through read-only API calls.
 3. **Log intelligence.** Parse and classify individual failed-job logs, extract supporting evidence, and produce deterministic fingerprints.
 4. **Failure grouping.** Group exact, supported fingerprints within a PR revision and retain each occurrence with source references.
-5. **Comparison and reporting.** Compare against available base-branch evidence and produce a local report backed by source references. Verify the end-to-end workflow with fixtures.
+5. **Regression attribution.** Compare supported failure groups against bounded, comparable CI evidence at the PR base revision and expose verdicts with source references.
+
+Dedicated diagnostic reporting is outside Phase 5.
 
 The MVP is local-first, with no mandatory LLM, database server, frontend, Docker, or cloud infrastructure. GitHub writes, automated fixes, and non-GitHub CI providers are outside the MVP.

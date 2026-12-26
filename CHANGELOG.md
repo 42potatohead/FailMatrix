@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Attribute supported failure groups using comparable CI evidence at the exact base revision.
+
 - Group exact, supported failure fingerprints within one PR revision and preserve job and workflow evidence for every occurrence.
 
 - Added deterministic per-job log classification, extracted failure evidence, and normalized fingerprints to ingestion.

@@ -154,9 +154,19 @@ def _check_status(response: httpx.Response, *, log: bool) -> None:
 
 
 class GitHubClient:
-    def __init__(self, http: httpx.Client, token: str | None = None) -> None:
+    def __init__(
+        self,
+        http: httpx.Client,
+        token: str | None = None,
+        *,
+        request_budget: int | None = None,
+    ) -> None:
         self._http = http
         self._token = token
+        self._request_budget = request_budget
+
+    def baseline_reader(self) -> "GitHubClient":
+        return GitHubClient(self._http, self._token, request_budget=80)
 
     @contextmanager
     def _response(
@@ -182,6 +192,10 @@ class GitHubClient:
                     if self._token:
                         headers["Authorization"] = f"Bearer {self._token}"
                 request = httpx.Request("GET", url, headers=headers)
+                if self._request_budget is not None:
+                    if self._request_budget <= 0:
+                        raise GitHubError("Baseline request budget exhausted.")
+                    self._request_budget -= 1
                 response = self._http.send(
                     request, stream=True, follow_redirects=False, auth=None
                 )
@@ -217,6 +231,61 @@ class GitHubClient:
 
     def _get(self, path: str) -> dict[str, Any]:
         return self._page(API.join(path))[0]
+
+    def baseline_runs(self, repository: str, branch: str, sha: str) -> list[Run]:
+        path = f"/repos/{repository}/actions/runs"
+        url = API.join(path).copy_merge_params(
+            {"branch": branch, "head_sha": sha, "event": "push", "per_page": 10}
+        )
+        payload, next_url = self._page(url)
+        if next_url or payload.get("total_count", 0) > 10:
+            raise GitHubError("Baseline run listing exceeded ten runs.")
+        return [
+            Run(item, [])
+            for item in payload.get("workflow_runs", [])
+            if item.get("head_sha") == sha
+            and item.get("head_branch") == branch
+            and item.get("event") == "push"
+        ]
+
+    def workflow_blob(self, repository: str, path: str, sha: str) -> str | None:
+        if not re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", path):
+            return None
+        url = API.join(f"/repos/{repository}/contents/{path}").copy_merge_params(
+            {"ref": sha}
+        )
+        payload, _ = self._page(url)
+        return payload.get("sha") if payload.get("type") == "file" else None
+
+    def baseline_attempts(self, repository: str, run: Run) -> list[Attempt]:
+        latest = run.metadata.get("run_attempt")
+        if not isinstance(latest, int) or not 1 <= latest <= 3:
+            raise GitHubError(
+                "Baseline run has missing attempt metadata or exceeds three attempts."
+            )
+        root = f"/repos/{repository}/actions/runs/{run.metadata['id']}"
+        attempts = []
+        for number in range(1, latest + 1):
+            path = f"{root}/attempts/{number}"
+            metadata = run.metadata if number == latest else self._get(path)
+            notes: list[str] = []
+            jobs = [Job(item) for item in self._list(f"{path}/jobs", "jobs", notes)]
+            if notes:
+                raise GitHubError("Baseline job listing was incomplete.")
+            attempts.append(Attempt(number, metadata, jobs))
+        return attempts
+
+    def baseline_log(
+        self, repository: str, job_id: int, limit: int
+    ) -> tuple[bytes, str]:
+        raw, status = self._log(
+            f"/repos/{repository}/actions/jobs/{job_id}/logs", limit
+        )
+        return raw, status
+
+    def log_text(self, raw: bytes) -> str:
+        text = raw.decode("utf-8", errors="replace")
+        return text.replace(self._token, "[redacted]") if self._token else text
 
     def _list(
         self, path: str, key: str, notes: list[str], **params: str
@@ -338,9 +407,7 @@ class GitHubClient:
                         evidence.notes.append(f"Job {item['id']}: {error}")
                         continue
                     remaining -= len(raw)
-                    job.log = raw.decode("utf-8", errors="replace")
-                    if self._token:
-                        job.log = job.log.replace(self._token, "[redacted]")
+                    job.log = self.log_text(raw)
         return evidence
 
     def _pr_runs(

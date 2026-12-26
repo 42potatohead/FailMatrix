@@ -8,6 +8,7 @@ from typing import Annotated
 import httpx
 import typer
 
+from failmatrix.attribution import attribute_failures
 from failmatrix.github import GitHubClient, GitHubError, github_token, parse_target
 from failmatrix.grouping import group_failures
 
@@ -38,7 +39,7 @@ def ingest(
         bool,
         typer.Option(
             "--json",
-            help="Write evidence, downloaded logs, classifications and groups as JSON.",
+            help="Write evidence, logs, groups and attribution as JSON.",
         ),
     ] = False,
     anonymous: Annotated[
@@ -53,12 +54,14 @@ def ingest(
         target = parse_target(url)
         token = None if anonymous else github_token()
         with httpx.Client(timeout=10) as http:
-            evidence = GitHubClient(http, token).collect(target)
+            github = GitHubClient(http, token)
+            evidence = github.collect(target)
+            grouping, classifications = group_failures(evidence)
+            attribution = attribute_failures(evidence, grouping, github)
     except GitHubError as error:
         typer.echo(f"Error: {error}", err=True)
         raise typer.Exit(1) from None
 
-    grouping, classifications = group_failures(evidence)
     if json_output:
         payload = asdict(evidence)
         for run in payload["runs"]:
@@ -72,6 +75,7 @@ def ingest(
                     if key in classifications:
                         job["classification"] = asdict(classifications[key])
         payload["grouping"] = asdict(grouping)
+        payload["attribution"] = asdict(attribution)
         typer.echo(json.dumps(payload, ensure_ascii=True))
         return
     if evidence.pull_request:
@@ -100,5 +104,7 @@ def ingest(
         typer.echo(
             f"{group.group_id}  {group.category}  {group.occurrence_count} occurrences"
         )
+    for verdict in attribution.verdicts:
+        typer.echo(f"{verdict.group_id}  {verdict.verdict}")
     for note in evidence.notes:
         typer.echo(note, err=True)
