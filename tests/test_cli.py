@@ -5,7 +5,7 @@ from typer.testing import CliRunner
 
 from failmatrix import cli
 from failmatrix.cli import app
-from failmatrix.github import Evidence
+from failmatrix.github import Attempt, Evidence, Job, Run
 
 runner = CliRunner()
 
@@ -54,3 +54,32 @@ def test_ingest_json_is_machine_readable(monkeypatch) -> None:
     assert result.exit_code == 0
     assert json.loads(result.stdout)["target"]["number"] == 12
     assert json.loads(result.stdout)["notes"] == ["No associated workflow runs."]
+
+
+def test_ingest_classifies_downloaded_logs_without_classifying_missing_logs(
+    monkeypatch,
+):
+    def collect(self, target):
+        jobs = [
+            Job({"id": 123}, "downloaded", "AssertionError: expected a result"),
+            Job(
+                {"id": 124, "steps": [{"name": "Compile", "conclusion": "failure"}]},
+                "unavailable",
+            ),
+        ]
+        return Evidence(target, runs=[Run({}, [Attempt(1, {}, jobs)])])
+
+    monkeypatch.setattr(cli.GitHubClient, "collect", collect)
+    args = ["ingest", "--anonymous", "https://github.com/org/repo/actions/runs/1"]
+    result = runner.invoke(app, [*args, "--json"])
+    assert result.exit_code == 0
+    first, second = json.loads(result.stdout)["runs"][0]["attempts"][0]["jobs"]
+    assert first["classification"]["category"] == "test"
+    assert first["classification"]["fingerprint"]
+    assert second["classification"]["category"] is None
+    assert second["classification"]["failed_step"] == "Compile"
+
+    summary = runner.invoke(app, args)
+    assert summary.exit_code == 0
+    assert "Job 123: test (downloaded)" in summary.stdout
+    assert "Job 124: insufficient evidence (unavailable)" in summary.stdout
