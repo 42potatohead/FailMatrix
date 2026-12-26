@@ -60,26 +60,43 @@ def test_ingest_classifies_downloaded_logs_without_classifying_missing_logs(
     monkeypatch,
 ):
     def collect(self, target):
+        log = "FAILED tests/test_cart.py::test_checkout - AssertionError: expected cart"
+        sha = "1" * 40
         jobs = [
-            Job({"id": 123}, "downloaded", "AssertionError: expected a result"),
+            Job({"id": 123}, "downloaded", log),
             Job(
                 {"id": 124, "steps": [{"name": "Compile", "conclusion": "failure"}]},
                 "unavailable",
             ),
+            Job({"id": 125}, "downloaded", log),
         ]
-        return Evidence(target, runs=[Run({}, [Attempt(1, {}, jobs)])])
+        return Evidence(
+            target,
+            {"number": 12, "head": {"sha": sha}, "base": {"sha": "2" * 40}},
+            [Run({"id": 1, "head_sha": sha}, [Attempt(1, {"head_sha": sha}, jobs)])],
+        )
 
     monkeypatch.setattr(cli.GitHubClient, "collect", collect)
     args = ["ingest", "--anonymous", "https://github.com/org/repo/actions/runs/1"]
     result = runner.invoke(app, [*args, "--json"])
     assert result.exit_code == 0
-    first, second = json.loads(result.stdout)["runs"][0]["attempts"][0]["jobs"]
+    payload = json.loads(result.stdout)
+    first, second, _ = payload["runs"][0]["attempts"][0]["jobs"]
     assert first["classification"]["category"] == "test"
     assert first["classification"]["fingerprint"]
     assert second["classification"]["category"] is None
     assert second["classification"]["failed_step"] == "Compile"
+    grouping = payload["grouping"]
+    assert grouping["unique_failure_count"] == 1
+    assert grouping["ungrouped_occurrence_count"] == 1
+    (group,) = grouping["groups"]
+    assert group["occurrence_count"] == 2
+    assert [item["job_id"] for item in group["occurrences"]] == [123, 125]
+    assert grouping["ungrouped"][0]["occurrence"]["job_id"] == 124
 
     summary = runner.invoke(app, args)
     assert summary.exit_code == 0
     assert "Job 123: test (downloaded)" in summary.stdout
     assert "Job 124: insufficient evidence (unavailable)" in summary.stdout
+    assert "3 occurrences, 1 unique supported failures, 1 ungrouped" in summary.stdout
+    assert group["group_id"] in summary.stdout
