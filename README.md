@@ -1,8 +1,6 @@
 # FailMatrix
 
-FailMatrix is an open-source, local-first Python CLI project for diagnosing GitHub pull request CI failures. The planned MVP will group repeated failures, compare them with base-branch evidence, and generate local diagnostic reports.
-
-FailMatrix collects GitHub Actions evidence, classifies and groups failed-job logs locally, and compares supported failures with available base-branch CI evidence. See the [roadmap](docs/ROADMAP.md) for phase boundaries.
+FailMatrix is a local-first Python CLI for diagnosing GitHub pull request CI failures. It collects GitHub Actions evidence, groups repeated failures, and uses comparable base-branch jobs to explain which failures may be new, pre-existing, or flaky.
 
 ## Quick start
 
@@ -12,6 +10,15 @@ From a local checkout, with Python 3.11 or later and [uv](https://docs.astral.sh
 uv sync --locked
 uv run --locked failmatrix --help
 uv run --locked failmatrix version
+```
+
+To install version 0.1.0 from a wheel built locally, run:
+
+```sh
+uv build
+uv tool install ./dist/failmatrix-0.1.0-py3-none-any.whl
+failmatrix version
+failmatrix ingest https://github.com/OWNER/REPO/pull/123
 ```
 
 ## Collect GitHub Actions evidence
@@ -50,4 +57,4 @@ Baseline discovery is capped at ten runs, three attempts per run, 80 HTTP reques
 
 FailMatrix redacts the active GitHub credential and recognizable secrets from metadata and logs before using them, and removes terminal control sequences. GitHub authorization stays on the GitHub API host, including when a log download redirects to supported storage. Redaction is pattern-based. Review reports before sharing them, since private repository details and unrecognized secrets can appear in CI data.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development checks and [LICENSE](LICENSE) for the Apache 2.0 license.
+See the [0.1.0 changelog](CHANGELOG.md), [roadmap](docs/ROADMAP.md), [release validation](docs/RELEASE_VALIDATION.md), and [contribution guide](CONTRIBUTING.md). FailMatrix uses the [Apache 2.0 license](LICENSE).

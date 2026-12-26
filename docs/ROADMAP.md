@@ -18,4 +18,6 @@ Typer provides the CLI and Rich handles terminal presentation. A dedicated HTTPX
 
 6. **Reporting and security.** Render terminal, Markdown, and JSON reports with evidence, coverage limits, and next steps. Redact credentials and sanitize untrusted content before analysis and rendering.
 
+7. **Release preparation.** Validate the PR-to-report workflow, benchmark reproducible cases, and verify installation and distribution artifacts for version 0.1.0. See [release validation](RELEASE_VALIDATION.md) for results and known limits.
+
 The MVP is local-first, with no mandatory LLM, database server, frontend, Docker, or cloud infrastructure. GitHub writes, automated fixes, and non-GitHub CI providers are outside the MVP.
