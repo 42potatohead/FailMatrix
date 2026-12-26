@@ -1,5 +1,6 @@
 """Read-only GitHub Actions evidence collection."""
 
+import json
 import os
 import re
 import subprocess
@@ -12,8 +13,11 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from failmatrix.security import Redactor
+
 API = httpx.URL("https://api.github.com")
 MAX_LOG_BYTES = 1024 * 1024
+MAX_METADATA_BYTES = 8 * MAX_LOG_BYTES
 MAX_TOTAL_LOG_BYTES = 10 * MAX_LOG_BYTES
 MAX_PAGES = 10
 FAILED = {"failure", "timed_out", "startup_failure", "action_required"}
@@ -67,12 +71,13 @@ class Evidence:
 def parse_target(value: str) -> Target:
     """Accept canonical github.com PR and run links, including attempt links."""
     try:
-        url = urlsplit(value)
+        url = urlsplit(value) if re.fullmatch(r"[!-~]{1,2048}", value) else None
     except ValueError:
         url = None
     if url and url.scheme == "https" and url.netloc.lower() == "github.com":
         match = re.fullmatch(
-            r"/([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+)/(pull|actions/runs)"
+            r"/([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)/"
+            r"([A-Za-z0-9_.-]{1,100})/(pull|actions/runs)"
             r"/([1-9][0-9]{0,18})(?:/attempts/([1-9][0-9]{0,8}))?/?",
             url.path,
         )
@@ -135,7 +140,7 @@ def _check_status(response: httpx.Response, *, log: bool) -> None:
         or "retry-after" in response.headers
     ):
         wait = response.headers.get("retry-after", "")
-        hint = f" Wait {wait} seconds." if wait.isascii() and wait.isdecimal() else ""
+        hint = f" Wait {wait} seconds." if re.fullmatch(r"[0-9]{1,8}", wait) else ""
         raise GitHubError(f"GitHub rate limit reached. Try again later.{hint}")
     if log and status in {404, 410}:
         raise GitHubError("Job logs are unavailable or expired.", status=status)
@@ -159,10 +164,13 @@ class GitHubClient:
         http: httpx.Client,
         token: str | None = None,
         *,
-        request_budget: int | None = None,
+        request_budget: int | None = 300,
     ) -> None:
         self._http = http
+        if token and not re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,512}", token):
+            raise GitHubError("GitHub credentials contain unsupported characters.")
         self._token = token
+        self._redactor = Redactor(token)
         self._request_budget = request_budget
 
     def baseline_reader(self) -> "GitHubClient":
@@ -194,7 +202,7 @@ class GitHubClient:
                 request = httpx.Request("GET", url, headers=headers)
                 if self._request_budget is not None:
                     if self._request_budget <= 0:
-                        raise GitHubError("Baseline request budget exhausted.")
+                        raise GitHubError("GitHub request budget exhausted.")
                     self._request_budget -= 1
                 response = self._http.send(
                     request, stream=True, follow_redirects=False, auth=None
@@ -204,7 +212,7 @@ class GitHubClient:
                         response.status_code in REDIRECTS
                         and "location" in response.headers
                     ):
-                        url = url.join(response.headers["location"])
+                        url = self._linked_url(url, response.headers["location"])
                         continue
                     _check_status(response, log=log)
                     yield response
@@ -217,20 +225,65 @@ class GitHubClient:
             ) from None
         raise GitHubError("GitHub returned too many redirects.")
 
+    @staticmethod
+    def _linked_url(base: httpx.URL, value: str) -> httpx.URL:
+        if not re.fullmatch(r"[!-~]{1,8192}", value) or "\\" in value:
+            raise GitHubError("GitHub returned an invalid redirect or pagination URL.")
+        try:
+            return base.join(value)
+        except (ValueError, httpx.InvalidURL):
+            raise GitHubError(
+                "GitHub returned an invalid redirect or pagination URL."
+            ) from None
+
+    @staticmethod
+    def _chunks(response: httpx.Response) -> Iterator[bytes]:
+        if response.is_stream_consumed:
+            yield response.content
+        else:
+            yield from response.iter_raw()
+
     def _page(self, url: httpx.URL) -> tuple[dict[str, Any], httpx.URL | None]:
+        deadline = time.monotonic() + 30
         with self._response(url) as response:
+            if (
+                response.headers.get("content-encoding", "identity").lower()
+                != "identity"
+            ):
+                raise GitHubError("GitHub returned unsupported metadata encoding.")
+            data = bytearray()
+            for chunk in self._chunks(response):
+                if time.monotonic() > deadline:
+                    raise GitHubError("GitHub metadata download timed out.")
+                if len(data) + len(chunk) > MAX_METADATA_BYTES:
+                    raise GitHubError(
+                        "GitHub metadata exceeded the response size limit."
+                    )
+                data.extend(chunk)
             try:
-                response.read()
-                payload = response.json()
-            except ValueError:
+                payload = json.loads(data)
+                if not isinstance(payload, dict):
+                    raise ValueError
+                payload = self._redactor.data(payload)
+            except (ValueError, RecursionError):
                 raise GitHubError("GitHub returned invalid metadata.") from None
-            if not isinstance(payload, dict):
-                raise GitHubError("GitHub returned invalid metadata.")
             next_link = response.links.get("next")
-            return payload, response.url.join(next_link["url"]) if next_link else None
+            next_url = (
+                self._linked_url(response.url, next_link["url"]) if next_link else None
+            )
+            return payload, next_url
 
     def _get(self, path: str) -> dict[str, Any]:
         return self._page(API.join(path))[0]
+
+    @staticmethod
+    def _items(payload: dict[str, Any], key: str) -> list[dict[str, Any]]:
+        items = payload.get(key)
+        if not isinstance(items, list) or any(
+            not isinstance(item, dict) for item in items
+        ):
+            raise GitHubError("GitHub returned an invalid evidence listing.")
+        return items
 
     def baseline_runs(self, repository: str, branch: str, sha: str) -> list[Run]:
         path = f"/repos/{repository}/actions/runs"
@@ -238,11 +291,14 @@ class GitHubClient:
             {"branch": branch, "head_sha": sha, "event": "push", "per_page": 10}
         )
         payload, next_url = self._page(url)
-        if next_url or payload.get("total_count", 0) > 10:
+        total = payload.get("total_count", 0)
+        if not isinstance(total, int):
+            raise GitHubError("GitHub returned an invalid baseline run count.")
+        if next_url or total > 10:
             raise GitHubError("Baseline run listing exceeded ten runs.")
         return [
             Run(item, [])
-            for item in payload.get("workflow_runs", [])
+            for item in self._items(payload, "workflow_runs")
             if item.get("head_sha") == sha
             and item.get("head_branch") == branch
             and item.get("event") == "push"
@@ -283,9 +339,13 @@ class GitHubClient:
         )
         return raw, status
 
-    def log_text(self, raw: bytes) -> str:
-        text = raw.decode("utf-8", errors="replace")
-        return text.replace(self._token, "[redacted]") if self._token else text
+    def log_text(self, raw: bytes, status: str = "downloaded") -> str:
+        if status == "unsupported_content" or b"\0" in raw:
+            return ""
+        if status in {"truncated", "timed_out"} and not raw.endswith(b"\n"):
+            end = raw.rfind(b"\n")
+            raw = raw[: end + 1]
+        return self._redactor.text(raw.decode("utf-8", errors="replace"))
 
     def _list(
         self, path: str, key: str, notes: list[str], **params: str
@@ -293,15 +353,21 @@ class GitHubClient:
         url = API.join(path).copy_merge_params({"per_page": 100, **params})
         for _ in range(MAX_PAGES):
             payload, next_url = self._page(url)
-            yield from payload[key]
+            yield from self._items(payload, key)
             if next_url is None:
-                if payload.get("total_count", 0) >= 1000:
+                total = payload.get("total_count", 0)
+                if not isinstance(total, int):
+                    raise GitHubError("GitHub returned an invalid evidence count.")
+                if total >= 1000:
                     notes.append(f"GitHub may have capped the {key} listing.")
                 return
             url = next_url
         notes.append(f"Stopped listing {key} after {MAX_PAGES} pages.")
 
     def _log(self, path: str, limit: int) -> tuple[bytes, str]:
+        limit = min(limit, MAX_LOG_BYTES)
+        if limit <= 0:
+            return b"", "budget_exhausted"
         deadline = time.monotonic() + 30
         with self._response(API.join(path), log=True) as response:
             if (
@@ -310,18 +376,23 @@ class GitHubClient:
             ):
                 return b"", "unsupported_encoding"
             data = bytearray()
-            chunks = (
-                (response.content,)
-                if response.is_stream_consumed
-                else response.iter_raw()
-            )
-            for chunk in chunks:
+            for chunk in self._chunks(response):
                 if time.monotonic() > deadline:
                     return bytes(data), "timed_out"
                 remaining = limit - len(data)
                 data.extend(chunk[:remaining])
-                if len(chunk) > remaining:
-                    return bytes(data), "truncated"
+                if len(data) == limit:
+                    status = (
+                        "downloaded"
+                        if len(chunk) == remaining
+                        and response.headers.get("content-length") == str(limit)
+                        else "truncated"
+                    )
+                    if b"\0" in data:
+                        status = "unsupported_content"
+                    return bytes(data), status
+            if b"\0" in data:
+                return bytes(data), "unsupported_content"
             return bytes(data), "downloaded"
 
     def collect(self, target: Target) -> Evidence:
@@ -407,7 +478,7 @@ class GitHubClient:
                         evidence.notes.append(f"Job {item['id']}: {error}")
                         continue
                     remaining -= len(raw)
-                    job.log = self.log_text(raw)
+                    job.log = self.log_text(raw, job.log_status)
         return evidence
 
     def _pr_runs(

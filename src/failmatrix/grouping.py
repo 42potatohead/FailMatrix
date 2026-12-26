@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 from failmatrix.classification import Classification, classify_log
 from failmatrix.github import FAILED, Evidence, Job
+from failmatrix.security import REDACTED
 
 _SHA = re.compile(r"[0-9a-f]{40}", re.IGNORECASE)
 _SOURCE_DIAGNOSTIC = re.compile(r"^(?:[A-Za-z]:)?[\w./\\-]+\.\w+(?::\d+|\(\d+,\d+\))")
@@ -87,6 +88,11 @@ def _classify_job(job: Job) -> Classification:
 def _supported(classification: Classification) -> bool:
     message = classification.message
     if not message or _SUMMARY_ONLY.match(message):
+        return False
+    if any(
+        REDACTED in value
+        for value in (message, *classification.test_ids, *classification.stack_trace)
+    ):
         return False
     if (
         classification.exception_type

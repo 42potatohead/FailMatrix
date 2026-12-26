@@ -224,6 +224,17 @@ def test_a_skipped_baseline_failure_step_cannot_support_a_pass():
     assert verdict.verdict == "inconclusive"
 
 
+def test_redacted_baseline_log_cannot_supply_a_fingerprint_or_excerpt():
+    verdict, _ = exercise(
+        jobs=[metadata(200, "failure")],
+        logs={200: LOG + " TOKEN=opaque-baseline-secret"},
+    )
+    assert verdict.verdict == "inconclusive"
+    assert verdict.baselines[0].fingerprint is None
+    assert verdict.baselines[0].excerpt is None
+    assert "opaque-baseline-secret" not in str(verdict)
+
+
 def test_passing_and_failing_matrix_jobs_do_not_imply_flaky_reruns():
     windows = {"name": "test (windows, 3.11)", "labels": ["windows-latest"]}
     pr = pr_evidence(

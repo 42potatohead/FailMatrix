@@ -189,8 +189,8 @@ def test_redirect_strips_credentials_and_enforces_log_budgets(monkeypatch):
 
     jobs = collect(handler, token="local-token").runs[0].attempts[0].jobs
     assert [(j.log_status, j.log) for j in jobs] == [
-        ("truncated", "abcde"),
-        ("truncated", "abc"),
+        ("truncated", ""),
+        ("truncated", ""),
         ("budget_exhausted", None),
     ]
 

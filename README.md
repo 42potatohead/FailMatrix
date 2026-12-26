@@ -20,13 +20,16 @@ uv run --locked failmatrix version
 uv run --locked failmatrix ingest https://github.com/OWNER/REPO/pull/123
 uv run --locked failmatrix ingest https://github.com/OWNER/REPO/actions/runs/456
 uv run --locked failmatrix ingest --json https://github.com/OWNER/REPO/actions/runs/456 > evidence.json
+uv run --locked failmatrix ingest --format markdown https://github.com/OWNER/REPO/pull/123 > report.md
 ```
 
 FailMatrix uses `GH_TOKEN`, then `GITHUB_TOKEN`, then the active `gh` login for github.com. Without credentials it tries anonymous access. Use `--anonymous` to bypass local credentials for public metadata. GitHub can require authentication for job logs even when the repository is public. For a fine-grained token, grant read access to Actions and Pull requests on the target repository.
 
 PR ingestion searches the base repository for runs associated with the current head and available merge SHA, including runs GitHub omits from the PR list on fork workflows. GitHub may omit associations or runs created for other commits. Run URLs collect available attempts, and an `/attempts/N` suffix selects one attempt. Incomplete runs return the evidence available at collection time. Listings stop at ten pages per query and indicate when a limit may have hidden results.
 
-The default output summarizes collection. Use `--json` to retain metadata and any downloaded failed-job logs locally. Downloads are capped at 1 MiB per job and 10 MiB per invocation. The evidence records truncated, unavailable, and skipped logs. Treat JSON files as private when they contain private metadata or CI logs.
+The default terminal report shows failed checks, grouped failures, verdicts, source links, evidence excerpts, and suggested next steps. Use `--format markdown` for a portable report, or `--format json` (also `--json`) for structured output. JSON retains the existing evidence fields, includes sanitized downloaded logs, and adds a summary. Counts are limited to collected evidence, and reports flag incomplete analysis.
+
+PR collection is capped at 300 HTTP requests. Metadata responses are capped at 8 MiB. Log downloads are capped at 1 MiB per job and 10 MiB total for the analyzed PR or run. An unfinished line at a truncation boundary is discarded. Logs with missing permissions or expired retention are marked unavailable.
 
 The summary shows a category for each ingested failed job with enough log evidence. JSON includes the chosen error, detected test identifiers, exception type, stack trace, step context, and a deterministic fingerprint where available. Categories cover test, build, dependency, network, resource, timeout, lint, typecheck, configuration, permission, and unknown errors. Signs of a failure must appear in the log. A job with only an exit-code wrapper, missing logs, or unsupported content has no category or fingerprint. A partial log can yield a classification from complete lines, with its partial status preserved.
 
@@ -44,5 +47,7 @@ For each supported group, FailMatrix looks for push runs on the PR's base branch
 - **Inconclusive** means the evidence did not support another verdict. Missing runs, changed workflow files, skipped steps, and inaccessible logs do not count as passes. Ungrouped failures are not attributed.
 
 Baseline discovery is capped at ten runs, three attempts per run, 80 HTTP requests, and 4 MiB of log data per invocation, with a 1 MiB cap per log. Metadata and log classifications are cached within the invocation. No reruns are triggered. Fine-grained tokens also need Contents read access to verify workflow files.
+
+FailMatrix redacts the active GitHub credential and recognizable secrets from metadata and logs before using them, and removes terminal control sequences. GitHub authorization stays on the GitHub API host, including when a log download redirects to supported storage. Redaction is pattern-based. Review reports before sharing them, since private repository details and unrecognized secrets can appear in CI data.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development checks and [LICENSE](LICENSE) for the Apache 2.0 license.
