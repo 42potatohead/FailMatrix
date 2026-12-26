@@ -1,0 +1,1 @@
+"""FailMatrix command-line package."""

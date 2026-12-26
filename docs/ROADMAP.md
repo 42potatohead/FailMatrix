@@ -1,0 +1,18 @@
+# Roadmap
+
+## MVP scope
+
+Given a GitHub pull request, retrieve GitHub Actions failure evidence, group repeated failure signatures, compare them with available evidence from the PR's base branch, and generate a local diagnostic report. Distinguish matching evidence, differing evidence, and insufficient evidence. Preserve references to the source runs and jobs so users can verify findings.
+
+## Architecture
+
+Typer provides the CLI and Rich handles terminal presentation. A dedicated HTTPX adapter will perform read-only GitHub API calls. Standard-library dataclasses will represent evidence, signatures, comparison results, and report data as those features land. Normalization, grouping, and comparison will be testable without network access. Reports will be rendered locally from the diagnostic results.
+
+## Phases
+
+1. **Project foundation.** Package the CLI, provide help and version, and establish checks and contributor documentation.
+2. **Evidence collection.** Resolve a PR and its base branch and retrieve bounded GitHub Actions failure evidence through read-only API calls.
+3. **Failure grouping and comparison.** Normalize failure evidence, group repeated signatures deterministically, and compare against available base-branch evidence.
+4. **Diagnostic reporting.** Produce a local report backed by source references and verify the end-to-end workflow with fixtures.
+
+The MVP is local-first, with no mandatory LLM, database server, frontend, Docker, or cloud infrastructure. GitHub writes, automated fixes, and non-GitHub CI providers are outside the MVP.
