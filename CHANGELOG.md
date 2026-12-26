@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Group exact, supported failure fingerprints within one PR revision and preserve job and workflow evidence for every occurrence.
+
 - Added deterministic per-job log classification, extracted failure evidence, and normalized fingerprints to ingestion.
 
 - Added read-only GitHub Actions ingestion from PR and workflow run URLs, including attempt and job metadata and bounded failed-job logs.
