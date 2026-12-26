@@ -93,6 +93,7 @@ def test_ingest_classifies_downloaded_logs_without_classifying_missing_logs(
     assert group["occurrence_count"] == 2
     assert [item["job_id"] for item in group["occurrences"]] == [123, 125]
     assert grouping["ungrouped"][0]["occurrence"]["job_id"] == 124
+    assert payload["attribution"]["verdicts"][0]["verdict"] == "inconclusive"
 
     summary = runner.invoke(app, args)
     assert summary.exit_code == 0
