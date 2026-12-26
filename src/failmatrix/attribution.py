@@ -16,6 +16,7 @@ from failmatrix.github import (
     Run,
 )
 from failmatrix.grouping import FailureGroup, Grouping
+from failmatrix.security import REDACTED
 
 BASELINE_LOG_BYTES = 4 * MAX_LOG_BYTES
 _SHA = re.compile(r"[0-9a-f]{40}", re.I)
@@ -209,11 +210,19 @@ def attribute_failures(
         except GitHubError as error:
             return None, None, str(error)
         remaining -= len(raw)
-        result = classify_log(api.log_text(raw), status)
-        if result.evidence_status != "downloaded" or result.category in {
-            None,
-            "unknown",
-        }:
+        result = classify_log(api.log_text(raw, status), status)
+        if (
+            result.evidence_status != "downloaded"
+            or result.category in {None, "unknown"}
+            or any(
+                REDACTED in value
+                for value in (
+                    result.message or "",
+                    *result.test_ids,
+                    *result.stack_trace,
+                )
+            )
+        ):
             return (
                 None,
                 None,
