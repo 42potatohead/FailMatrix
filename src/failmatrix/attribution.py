@@ -20,6 +20,7 @@ from failmatrix.security import REDACTED
 
 BASELINE_LOG_BYTES = 4 * MAX_LOG_BYTES
 _SHA = re.compile(r"[0-9a-f]{40}", re.I)
+_CHECKOUT_COMMAND = re.compile(r'^\[command\].*?\bgit(?:\.exe)?["\x27]?\s+', re.I)
 _STEP_COMPATIBILITY = {
     "success": {"success"},
     "failure": {"failure", "success"},
@@ -143,6 +144,32 @@ def _pr_execution_sha(evidence: Evidence, run: Run, base_sha: str) -> str | None
     return None
 
 
+def _checkout_recorded(job: Job, number: int, merge: str) -> bool:
+    if job.log_status != "downloaded" or job.log_scope != "job" or not job.log:
+        return False
+    lines = [
+        re.sub(r"^\d{4}-\d\d-\d\dT\S+Z\s+", "", line).strip()
+        for line in job.log.splitlines()
+    ]
+    ref = f"refs/remotes/pull/{number}/merge"
+    fetched = checked_out = False
+    for line, following in zip(lines, lines[1:], strict=False):
+        command = _CHECKOUT_COMMAND.match(line)
+        if not command:
+            continue
+        args = line[command.end() :]
+        if (
+            re.match(r"(?:-c \S+=\S+ )*fetch\b", args)
+            and f"+{merge}:{ref}" in args.split()
+        ):
+            fetched = True
+        elif args.startswith("checkout "):
+            checked_out = fetched and args.split()[-1] == ref
+        elif checked_out and args == "log -1 --format=%H" and following == merge:
+            return True
+    return False
+
+
 def attribute_failures(
     evidence: Evidence, grouping: Grouping, github: GitHubClient
 ) -> Attribution:
@@ -189,6 +216,13 @@ def attribute_failures(
             return api.workflow_blob(repository, path, revision), None
         except GitHubError as error:
             return None, str(error)
+
+    @cache
+    def verified_merge(merge: str, head: str) -> bool:
+        try:
+            return api.merge_parents(repository, merge) == (sha, head)
+        except GitHubError:
+            return False
 
     @cache
     def attempts(run_id: int) -> tuple[list[Attempt], str | None]:
@@ -270,14 +304,6 @@ def attribute_failures(
             run = runs[occurrence.run_id]
             workflow_id = run.metadata.get("workflow_id")
             path = _workflow_path(run)
-            source = _pr_execution_sha(evidence, run, sha)
-            if workflow_id is None or not path or source is None:
-                reasons.add(
-                    "The PR workflow configuration or execution revision is unverified."
-                )
-                all_pass = False
-                continue
-
             attempt = next(
                 item for item in run.attempts if item.number == occurrence.attempt
             )
@@ -286,6 +312,34 @@ def attribute_failures(
                 for item in attempt.jobs
                 if item.metadata["id"] == occurrence.job_id
             )
+            source = _pr_execution_sha(evidence, run, sha)
+            pr = evidence.pull_request or {}
+            merge = pr.get("merge_commit_sha")
+            head = (pr.get("head") or {}).get("sha")
+            if (
+                source is None
+                and run.metadata.get("event") == "pull_request"
+                and not run.metadata.get("pull_requests")
+                and isinstance(head, str)
+                and _SHA.fullmatch(head)
+                and run.metadata.get("head_sha") == head
+                and isinstance(merge, str)
+                and _SHA.fullmatch(merge)
+                and isinstance(pr.get("number"), int)
+                and _checkout_recorded(job, pr["number"], merge)
+                and verified_merge(merge, head)
+            ):
+                source = merge
+                reasons.add(
+                    "The checkout log and GitHub merge parents verify the PR revision."
+                )
+            if workflow_id is None or not path or source is None:
+                reasons.add(
+                    "The PR workflow configuration or execution revision is unverified."
+                )
+                all_pass = False
+                continue
+
             for rerun in run.attempts:
                 if (
                     rerun.number <= attempt.number
