@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Improve pytest diagnostics, same-run grouping, workflow-only outcomes, and baseline discovery.
+- Retrieve oversized logs by failed step when available and retain partial evidence on transient errors.
+- Add the \`--version\` flag alongside the existing version command.
+
 ## 0.1.0
 
 - Added terminal, Markdown, and JSON diagnostic reports with coverage and next steps.
