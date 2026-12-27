@@ -42,6 +42,7 @@ class Occurrence:
     category: str | None
     failed_step: str | None
     evidence_excerpt: str | None
+    test_id: str | None = None
 
 
 @dataclass
@@ -123,8 +124,8 @@ def _supported(classification: Classification) -> bool:
     )
 
 
-def _group_id(revision: Revision, fingerprint: str) -> str:
-    key = [revision.repository, revision.pr_number, revision.head_sha, fingerprint]
+def _group_id(scope: list[str | int], fingerprint: str) -> str:
+    key = [*scope, fingerprint]
     encoded = json.dumps(key, separators=(",", ":")).encode("ascii")
     return "failure-" + hashlib.sha256(encoded).hexdigest()
 
@@ -160,6 +161,13 @@ def group_failures(evidence: Evidence) -> tuple[Grouping, dict[JobKey, Classific
                 and attempt_sha == run_sha
                 and attempt_sha in {head, merge}
             )
+            standalone = (
+                revision is None
+                and evidence.target.kind == "run"
+                and run_id == evidence.target.number
+                and attempt_sha is not None
+                and attempt_sha == run_sha
+            )
             for job in sorted(attempt.jobs, key=lambda item: item.metadata["id"]):
                 if job.log_status == "not_requested" and not (
                     job.metadata.get("status") == "completed"
@@ -190,6 +198,7 @@ def group_failures(evidence: Evidence) -> tuple[Grouping, dict[JobKey, Classific
                     category=result.category,
                     failed_step=result.failed_step,
                     evidence_excerpt=result.message[:600] if result.message else None,
+                    test_id=result.primary_test_id,
                 )
                 if result.evidence_status != "downloaded":
                     reason = result.evidence_status
@@ -201,13 +210,23 @@ def group_failures(evidence: Evidence) -> tuple[Grouping, dict[JobKey, Classific
                     or not _supported(result)
                 ):
                     reason = "insufficient_evidence"
-                elif not same_revision or revision is None:
+                elif not (same_revision or standalone):
                     reason = "unverified_revision"
                 else:
                     group = grouped.get(result.fingerprint)
                     if group is None:
+                        scope = (
+                            [revision.repository, revision.pr_number, revision.head_sha]
+                            if revision is not None
+                            else [
+                                evidence.target.repository.casefold(),
+                                "run",
+                                run_id,
+                                run_sha or "",
+                            ]
+                        )
                         group = FailureGroup(
-                            _group_id(revision, result.fingerprint),
+                            _group_id(scope, result.fingerprint),
                             result.fingerprint,
                             result.category,
                         )
