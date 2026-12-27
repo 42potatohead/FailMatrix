@@ -9,32 +9,54 @@ _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?Z?[ \t]")
 _LOCATION = re.compile(r"^([\w./\\-]+\.[\w]+):\d+(?::\d+)?(?=[:\s])")
 _RUNNER_PATH = re.compile(
-    r"(?:/home/runner/work/|/Users/runner/work/|[A-Za-z]:[/\\]a[/\\])"
+    r"(?:/home/runner/work/|/Users/runner/work/|/__w/|[A-Za-z]:[/\\]a[/\\])"
     r"[^/\\\s]+[/\\][^/\\\s]+[/\\]"
 )
 _EXCEPTION = re.compile(
     r"^(?P<type>(?:[\w]+\.)*[A-Z]\w*(?:Error|Exception|Failure)|Error|Exception)"
     r"(?::\s*(?P<message>.*))?$"
 )
-_PYTEST = re.compile(r"^(?:FAILED|ERROR)\s+(\S+::\S+)(?:\s+-\s+(.*))?$")
-_UNDERSCORES = re.compile(r"^_{3,}\s+(.+?)\s+_{3,}$")
+_PYTEST = re.compile(
+    r"^(?:FAILED|ERROR)\s+(?:\[\d+(?:\.\d+)?s\]\s+)?"
+    r"(\S+::\S+)(?:\s+-\s+(.*))?$"
+)
+_CONSISTENT = re.compile(r"^FAILED CONSISTENTLY:\s+(\S+\.py::\S+)$")
+_UNDERSCORES = re.compile(r"^_+\s+((?:test_|Test)\S.*?)\s+_+$")
 _TEST = re.compile(
     r"^(?:--- FAIL:\s+(\S+)|(?:FAIL|ERROR):\s+([^\s]+\s+\([^)]+\))|[●✕]\s+(.+))"
 )
 _FRAME = re.compile(r'^(?:\s+File ".+", line \d+|\s+at\s+\S.+)')
+_PYTEST_FRAME = re.compile(r"^(\S+\.py):(\d+):(?:\s+in\s+(\S+)|\s*[\w.]*Error\b)")
 _NOISE = re.compile(
     r"^(?:##\[warning\]|::warning\b|warn(?:ing)?(?:\b|:)|npm warn\b|"
     r"retrying\b|will retry\b|attempt \d+/\d+\b|post job cleanup\b|"
     r"process completed with exit code\b|the process .+ failed with exit code\b|"
     r"command (?:failed|exited) with (?:exit code|status)\b|"
     r"error: test failed, to rerun\b|"
-    r"##\[error\]finishing:|no test coverage found\b)",
+    r"##\[error\]finishing:|no test coverage found\b|"
+    r"pip's dependency resolver does not currently take into account|"
+    r"\[OSDC\] Step script exited with code\b)",
     re.IGNORECASE,
 )
 _DIAGNOSTIC_WARNING = re.compile(r"^\S+:\d+(?::\d+)?:\s*warning\b", re.I)
 _RULES = tuple(
     (category, re.compile(pattern, re.IGNORECASE))
     for category, pattern in (
+        (
+            "repository_policy",
+            r"\b(?:PR|pull request) title (?:must|does not|is invalid)"
+            r"|\b(?:repository|branch protection) policy (?:violation|rejected)"
+            r"|\bGH013: repository rule violations\b"
+            r"|\b(?:CLA|contributor license agreement) (?:is required|not signed)"
+            r"|\b(?:blocked|rejected) by (?:a )?repository ruleset",
+        ),
+        (
+            "performance",
+            r"^(?:(?:error|failure):\s*)?(?:performance|benchmark) regression"
+            r"(?:s)? (?:detected|exceeded)\b"
+            r"|\b(?:benchmark|latency|throughput)\b.*\bexceeds? (?:the )?"
+            r"(?:allowed |regression )?threshold\b",
+        ),
         (
             "permission",
             r"permission denied|access denied|operation not permitted|\bEACCES\b"
@@ -104,7 +126,7 @@ _RULES = tuple(
 _GENERIC = re.compile(
     r"^(?:error|fatal)(?:\b|:)|:\d+(?::\d+)?:\s+(?:error|fatal)\b", re.I
 )
-_SUPPORTED = {"downloaded", "truncated", "timed_out"}
+_SUPPORTED = {"downloaded", "truncated", "timed_out", "interrupted"}
 
 
 @dataclass(frozen=True)
@@ -148,10 +170,16 @@ def _fingerprint(finding: _Finding, test_id: str | None) -> str:
             else finding.trace[0]
         )
         site = _RUNNER_PATH.sub("", frame.strip()).replace("\\", "/")
+        site = re.sub(r'(?<=File ")[^"]*?/(?:site|dist)-packages/', "", site)
         site = re.sub(r", line \d+|(?<=\w):\d+:\d+(?=\)|$)", "", site)
     fields = [finding.category, test_id, finding.exception, message, site]
     canonical = json.dumps(fields, ensure_ascii=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("ascii")).hexdigest()
+
+
+def _test_matches(node: str, label: str) -> bool:
+    qualified = node.split("::", 1)[-1]
+    return label in {node, qualified.replace("::", "."), node.rsplit("::", 1)[-1]}
 
 
 def classify_log(
@@ -171,8 +199,10 @@ def classify_log(
     step = failed_step
     test_id = None
     trace: list[str] = []
+    source_assertion = None
     cleanup = False
     attach_frames = False
+    confirmed_ids: list[str] = []
     for raw in lines:
         content = _TIMESTAMP.sub("", _ANSI.sub("", raw))
         line = content.strip()
@@ -182,6 +212,7 @@ def classify_log(
                 step = label
                 test_id = None
                 trace = []
+                source_assertion = None
                 attach_frames = False
                 cleanup = label.lower().startswith("post ")
             continue
@@ -195,11 +226,17 @@ def classify_log(
             continue
 
         summary = _PYTEST.match(line)
+        confirmed = _CONSISTENT.match(line)
+        if confirmed:
+            if confirmed[1] not in confirmed_ids:
+                confirmed_ids.append(confirmed[1])
+            continue
         test = _TEST.match(line)
         section = _UNDERSCORES.match(line)
         if section and section[1].startswith(("test", "Test")):
             test_id = section[1]
             trace = []
+            source_assertion = None
             continue
         if summary or test:
             test_id = (
@@ -213,11 +250,21 @@ def classify_log(
         if line.startswith("Traceback (most recent call last):"):
             trace = [line]
             continue
-        if _FRAME.match(content):
+        pytest_frame = _PYTEST_FRAME.match(line)
+        if _FRAME.match(content) or pytest_frame:
+            frame = line
+            if pytest_frame:
+                filename, number, function = pytest_frame.groups()
+                frame = f'File "{filename}", line {number}'
+                if function:
+                    frame += f", in {function}"
             if len(trace) < 50:
-                trace.append(line)
+                trace.append(frame)
             if finding and attach_frames:
                 finding = replace(finding, trace=tuple(trace))
+            continue
+        if line.startswith(">") and line[1:].lstrip().startswith("assert "):
+            source_assertion = line[1:].lstrip()
             continue
         attach_frames = False
 
@@ -225,11 +272,15 @@ def classify_log(
         if test and test[1]:
             message = f"--- FAIL: {test_id}"
         message = re.sub(r"^E\s{2,}", "", message)
+        if message == "AssertionError" and source_assertion and not summary:
+            message = f"AssertionError: {source_assertion}"
         exception = _EXCEPTION.match(message)
         category = next((name for name, rule in _RULES if rule.search(message)), None)
         if category is None and (test_id or summary):
             if exception or summary or test:
                 category = "test"
+        if category is None and test_id and message.startswith("assert "):
+            category = "test"
         if category is None and (exception or marked_error or _GENERIC.search(message)):
             category = "unknown"
         if category is None:
@@ -237,6 +288,14 @@ def classify_log(
 
         strength = 1 if category == "unknown" else 3
         if summary:
+            strength = (
+                4 if summary[2] and (not exception or exception["message"]) else 2
+            )
+        if test_id and (
+            (exception and exception["message"]) or message.startswith("assert ")
+        ):
+            strength = 5
+        elif exception and not exception["message"]:
             strength = 2
         if test and not exception:
             strength = 2
@@ -248,12 +307,19 @@ def classify_log(
             step,
             exception["type"] if exception else None,
             test_id,
-            tuple(trace) if exception else (),
+            tuple(trace)
+            if exception or (test_id and message.startswith("assert "))
+            else (),
             strength,
         )
         if finding is None or candidate.strength > finding.strength:
             finding = candidate
-            attach_frames = bool(exception and not trace)
+            attach_frames = bool(
+                exception or (test_id and message.startswith("assert "))
+            )
+            if attach_frames:
+                trace = list(candidate.trace)
+                continue
         trace = []
 
     if finding is None:
@@ -264,10 +330,17 @@ def classify_log(
     if primary_test is None and finding.category == "test" and len(test_ids) == 1:
         primary_test = test_ids[0]
     if primary_test:
-        primary_test = next(
-            (name for name in test_ids if name.split("::")[-1] == primary_test),
-            primary_test,
-        )
+        possible = [name for name in test_ids if _test_matches(name, primary_test)]
+        if len(possible) == 1:
+            primary_test = possible[0]
+        aliases = [
+            name
+            for name in confirmed_ids
+            if name == primary_test or name.endswith("/" + primary_test)
+        ]
+        if len(aliases) == 1:
+            test_ids = [name for name in test_ids if name != primary_test]
+            primary_test = aliases[0]
         if primary_test not in test_ids:
             test_ids.insert(0, primary_test)
     return Classification(
@@ -277,7 +350,7 @@ def classify_log(
         tuple(test_ids),
         finding.exception,
         finding.trace,
-        finding.step,
+        failed_step or finding.step,
         _fingerprint(finding, primary_test),
         primary_test,
     )

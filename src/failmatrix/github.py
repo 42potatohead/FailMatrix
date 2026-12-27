@@ -22,14 +22,18 @@ MAX_TOTAL_LOG_BYTES = 10 * MAX_LOG_BYTES
 MAX_PAGES = 10
 FAILED = {"failure", "timed_out", "startup_failure", "action_required"}
 REDIRECTS = {301, 302, 303, 307, 308}
+TRANSIENT = {408, 500, 502, 503, 504}
 
 
 class GitHubError(Exception):
     """An ingestion error safe to display without URLs or response bodies."""
 
-    def __init__(self, message: str, *, status: int | None = None) -> None:
+    def __init__(
+        self, message: str, *, status: int | None = None, partial: bool = False
+    ) -> None:
         super().__init__(message)
         self.status = status
+        self.partial = partial
 
 
 @dataclass(frozen=True)
@@ -45,6 +49,7 @@ class Job:
     metadata: dict[str, Any]
     log_status: str = "not_requested"
     log: str | None = field(default=None, repr=False)
+    log_scope: str = "job"
 
 
 @dataclass
@@ -141,7 +146,9 @@ def _check_status(response: httpx.Response, *, log: bool) -> None:
     ):
         wait = response.headers.get("retry-after", "")
         hint = f" Wait {wait} seconds." if re.fullmatch(r"[0-9]{1,8}", wait) else ""
-        raise GitHubError(f"GitHub rate limit reached. Try again later.{hint}")
+        raise GitHubError(
+            f"GitHub rate limit reached. Try again later.{hint}", partial=True
+        )
     if log and status in {404, 410}:
         raise GitHubError("Job logs are unavailable or expired.", status=status)
     if status == 401:
@@ -155,7 +162,11 @@ def _check_status(response: httpx.Response, *, log: bool) -> None:
             status=status,
         )
     if status != 200:
-        raise GitHubError(f"GitHub returned HTTP {status}.", status=status)
+        raise GitHubError(
+            f"GitHub returned HTTP {status}.",
+            status=status,
+            partial=status in TRANSIENT,
+        )
 
 
 class GitHubClient:
@@ -176,9 +187,43 @@ class GitHubClient:
     def baseline_reader(self) -> "GitHubClient":
         return GitHubClient(self._http, self._token, request_budget=80)
 
+    def _send(self, url: httpx.URL, headers: dict[str, str]) -> httpx.Response:
+        for retry in range(3):
+            if self._request_budget is not None:
+                if self._request_budget <= 0:
+                    raise GitHubError("GitHub request budget exhausted.", partial=True)
+                self._request_budget -= 1
+            request = httpx.Request("GET", url, headers=headers)
+            try:
+                response = self._http.send(
+                    request, stream=True, follow_redirects=False, auth=None
+                )
+            except (
+                httpx.TimeoutException,
+                httpx.NetworkError,
+                httpx.RemoteProtocolError,
+            ):
+                if retry == 2:
+                    raise GitHubError(
+                        "GitHub or its log storage could not be reached after retries.",
+                        partial=True,
+                    ) from None
+                time.sleep(0.2 * (retry + 1))
+                continue
+            delay = response.headers.get("retry-after", "")
+            if (
+                response.status_code not in TRANSIENT
+                or retry == 2
+                or (delay and not re.fullmatch(r"[0-2]", delay))
+            ):
+                return response
+            response.close()
+            time.sleep(float(delay) if delay else 0.2 * (retry + 1))
+        raise AssertionError("Retry loop must return or raise.")
+
     @contextmanager
     def _response(
-        self, url: httpx.URL, *, log: bool = False
+        self, url: httpx.URL, *, log: bool = False, step: bool = False
     ) -> Iterator[httpx.Response]:
         use_api = True
         try:
@@ -194,19 +239,14 @@ class GitHubClient:
                         {
                             "Accept": "application/vnd.github+json",
                             "User-Agent": "FailMatrix",
-                            "X-GitHub-Api-Version": "2022-11-28",
+                            "X-GitHub-Api-Version": "2026-03-10"
+                            if step
+                            else "2022-11-28",
                         }
                     )
                     if self._token:
                         headers["Authorization"] = f"Bearer {self._token}"
-                request = httpx.Request("GET", url, headers=headers)
-                if self._request_budget is not None:
-                    if self._request_budget <= 0:
-                        raise GitHubError("GitHub request budget exhausted.")
-                    self._request_budget -= 1
-                response = self._http.send(
-                    request, stream=True, follow_redirects=False, auth=None
-                )
+                response = self._send(url, headers)
                 try:
                     if (
                         response.status_code in REDIRECTS
@@ -219,6 +259,10 @@ class GitHubClient:
                     return
                 finally:
                     response.close()
+        except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
+            raise GitHubError(
+                "GitHub response stream was interrupted.", partial=True
+            ) from None
         except (httpx.HTTPError, httpx.InvalidURL, UnicodeError):
             raise GitHubError(
                 "GitHub or its log storage could not be reached."
@@ -254,7 +298,9 @@ class GitHubClient:
             data = bytearray()
             for chunk in self._chunks(response):
                 if time.monotonic() > deadline:
-                    raise GitHubError("GitHub metadata download timed out.")
+                    raise GitHubError(
+                        "GitHub metadata download timed out.", partial=True
+                    )
                 if len(data) + len(chunk) > MAX_METADATA_BYTES:
                     raise GitHubError(
                         "GitHub metadata exceeded the response size limit."
@@ -290,19 +336,25 @@ class GitHubClient:
         url = API.join(path).copy_merge_params(
             {"branch": branch, "head_sha": sha, "event": "push", "per_page": 10}
         )
-        payload, next_url = self._page(url)
-        total = payload.get("total_count", 0)
-        if not isinstance(total, int):
-            raise GitHubError("GitHub returned an invalid baseline run count.")
-        if next_url or total > 10:
-            raise GitHubError("Baseline run listing exceeded ten runs.")
-        return [
-            Run(item, [])
-            for item in self._items(payload, "workflow_runs")
-            if item.get("head_sha") == sha
-            and item.get("head_branch") == branch
-            and item.get("event") == "push"
-        ]
+        runs = {}
+        for _ in range(3):
+            payload, next_url = self._page(url)
+            total = payload.get("total_count", 0)
+            if not isinstance(total, int):
+                raise GitHubError("GitHub returned an invalid baseline run count.")
+            if total > 30:
+                break
+            for item in self._items(payload, "workflow_runs"):
+                if (
+                    item.get("head_sha") == sha
+                    and item.get("head_branch") == branch
+                    and item.get("event") == "push"
+                ):
+                    runs[item["id"]] = Run(item, [])
+            if next_url is None:
+                return list(runs.values())
+            url = next_url
+        raise GitHubError("Baseline run listing exceeded thirty runs.")
 
     def workflow_blob(self, repository: str, path: str, sha: str) -> str | None:
         if not re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", path):
@@ -312,6 +364,13 @@ class GitHubClient:
         )
         payload, _ = self._page(url)
         return payload.get("sha") if payload.get("type") == "file" else None
+
+    def merge_parents(self, repository: str, sha: str) -> tuple[str, ...]:
+        payload = self._get(f"/repos/{repository}/commits/{sha}")
+        parents = [item.get("sha") for item in self._items(payload, "parents")]
+        if not all(isinstance(parent, str) for parent in parents):
+            raise GitHubError("GitHub returned invalid merge parents.")
+        return tuple(parents)
 
     def baseline_attempts(self, repository: str, run: Run) -> list[Attempt]:
         latest = run.metadata.get("run_attempt")
@@ -342,7 +401,9 @@ class GitHubClient:
     def log_text(self, raw: bytes, status: str = "downloaded") -> str:
         if status == "unsupported_content" or b"\0" in raw:
             return ""
-        if status in {"truncated", "timed_out"} and not raw.endswith(b"\n"):
+        if status in {"truncated", "timed_out", "interrupted"} and not raw.endswith(
+            b"\n"
+        ):
             end = raw.rfind(b"\n")
             raw = raw[: end + 1]
         return self._redactor.text(raw.decode("utf-8", errors="replace"))
@@ -364,36 +425,74 @@ class GitHubClient:
             url = next_url
         notes.append(f"Stopped listing {key} after {MAX_PAGES} pages.")
 
-    def _log(self, path: str, limit: int) -> tuple[bytes, str]:
+    def _log(
+        self, path: str, limit: int, *, prefer_step: bool = False, step: bool = False
+    ) -> tuple[bytes, str]:
         limit = min(limit, MAX_LOG_BYTES)
         if limit <= 0:
             return b"", "budget_exhausted"
         deadline = time.monotonic() + 30
-        with self._response(API.join(path), log=True) as response:
+        with self._response(API.join(path), log=True, step=step) as response:
             if (
                 response.headers.get("content-encoding", "identity").lower()
                 != "identity"
             ):
                 return b"", "unsupported_encoding"
+            size = response.headers.get("content-length", "")
+            if prefer_step and re.fullmatch(r"[0-9]{1,16}", size) and int(size) > limit:
+                return b"", "use_failed_step"
             data = bytearray()
-            for chunk in self._chunks(response):
-                if time.monotonic() > deadline:
-                    return bytes(data), "timed_out"
-                remaining = limit - len(data)
-                data.extend(chunk[:remaining])
-                if len(data) == limit:
-                    status = (
-                        "downloaded"
-                        if len(chunk) == remaining
-                        and response.headers.get("content-length") == str(limit)
-                        else "truncated"
-                    )
-                    if b"\0" in data:
-                        status = "unsupported_content"
-                    return bytes(data), status
+            try:
+                for chunk in self._chunks(response):
+                    if time.monotonic() > deadline:
+                        return bytes(data), "timed_out"
+                    remaining = limit - len(data)
+                    data.extend(chunk[:remaining])
+                    if len(data) == limit:
+                        status = (
+                            "downloaded"
+                            if len(chunk) == remaining
+                            and response.headers.get("content-length") == str(limit)
+                            else "truncated"
+                        )
+                        if b"\0" in data:
+                            status = "unsupported_content"
+                        return bytes(data), status
+            except (
+                httpx.TimeoutException,
+                httpx.NetworkError,
+                httpx.RemoteProtocolError,
+            ):
+                return bytes(data), "interrupted"
             if b"\0" in data:
                 return bytes(data), "unsupported_content"
             return bytes(data), "downloaded"
+
+    def _job_log(self, root: str, job: Job, limit: int) -> tuple[bytes, str]:
+        path = f"{root}/actions/jobs/{job.metadata['id']}"
+        failed_steps = [
+            item["number"]
+            for item in job.metadata.get("steps") or []
+            if item.get("conclusion") in FAILED
+            and isinstance(item.get("number"), int)
+            and item["number"] > 0
+        ]
+        raw, status = self._log(
+            f"{path}/logs", limit, prefer_step=len(failed_steps) == 1
+        )
+        if status != "use_failed_step":
+            return raw, status
+        try:
+            raw, status = self._log(
+                f"{path}/steps/{failed_steps[0]}/logs", limit, step=True
+            )
+        except GitHubError as error:
+            if error.status not in {400, 403, 404, 410}:
+                raise
+        else:
+            job.log_scope = "failed_step"
+            return raw, status
+        return self._log(f"{path}/logs", limit)
 
     def collect(self, target: Target) -> Evidence:
         try:
@@ -443,18 +542,26 @@ class GitHubClient:
             run_path = f"{root}/actions/runs/{metadata['id']}"
             for number in attempts:
                 path = f"{run_path}/attempts/{number}"
+                jobs: list[dict[str, Any]] = []
                 try:
                     attempt_metadata = metadata if number == latest else self._get(path)
-                    jobs = list(self._list(f"{path}/jobs", "jobs", evidence.notes))
+                    jobs.extend(self._list(f"{path}/jobs", "jobs", evidence.notes))
                 except GitHubError as error:
-                    if error.status not in {403, 404, 410}:
+                    if not error.partial and error.status not in {403, 404, 410}:
                         raise
                     evidence.notes.append(
                         f"Run {metadata['id']} attempt {number}: {error}"
                     )
-                    continue
+                    if not jobs:
+                        continue
                 attempt = Attempt(number, attempt_metadata, [])
                 run.attempts.append(attempt)
+                if not jobs and attempt_metadata.get("conclusion") in FAILED:
+                    conclusion = attempt_metadata["conclusion"]
+                    evidence.notes.append(
+                        f"Run {metadata['id']} attempt {number}: GitHub reports "
+                        f"{conclusion} and listed no jobs."
+                    )
                 for item in jobs:
                     job = Job(item)
                     attempt.jobs.append(job)
@@ -467,12 +574,16 @@ class GitHubClient:
                         job.log_status = "budget_exhausted"
                         continue
                     try:
-                        raw, job.log_status = self._log(
-                            f"{root}/actions/jobs/{item['id']}/logs",
-                            min(MAX_LOG_BYTES, remaining),
+                        raw, job.log_status = self._job_log(
+                            root, job, min(MAX_LOG_BYTES, remaining)
                         )
                     except GitHubError as error:
-                        if error.status not in {401, 403, 404, 410}:
+                        if not error.partial and error.status not in {
+                            401,
+                            403,
+                            404,
+                            410,
+                        }:
                             raise
                         job.log_status = "unavailable"
                         evidence.notes.append(f"Job {item['id']}: {error}")
@@ -490,14 +601,28 @@ class GitHubClient:
         merge = pr.get("merge_commit_sha")
         matches = {}
         for sha in dict.fromkeys(sha for sha in (head, merge) if sha):
-            for run in self._list(
-                f"{root}/actions/runs", "workflow_runs", evidence.notes, head_sha=sha
-            ):
+            page_runs: list[dict[str, Any]] = []
+            try:
+                page_runs.extend(
+                    self._list(
+                        f"{root}/actions/runs",
+                        "workflow_runs",
+                        evidence.notes,
+                        head_sha=sha,
+                    )
+                )
+            except GitHubError as error:
+                if not error.partial:
+                    raise
+                evidence.notes.append(f"Workflow discovery for {sha}: {error}")
+            for run in page_runs:
+                if run.get("head_sha") != sha:
+                    continue
                 refs = run.get("pull_requests") or []
                 if refs:
                     associated = any(ref.get("number") == pr["number"] for ref in refs)
                 else:
-                    associated = run["head_sha"] == sha and run["event"] in {
+                    associated = run["event"] in {
                         "pull_request",
                         "pull_request_target",
                     }
@@ -505,6 +630,10 @@ class GitHubClient:
                     run_head = run.get("head_repository")
                     if fork and run_head and sha == head:
                         associated = associated and fork["id"] == run_head["id"]
+                    head_ref = pr["head"].get("ref")
+                    run_ref = run.get("head_branch")
+                    if head_ref and run_ref and sha == head:
+                        associated = associated and head_ref == run_ref
                 if associated:
                     matches[run["id"]] = run
         return list(matches.values())
