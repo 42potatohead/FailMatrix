@@ -18,6 +18,7 @@ To install version 0.1.0 from a wheel built locally, run:
 uv build
 uv tool install ./dist/failmatrix-0.1.0-py3-none-any.whl
 failmatrix version
+failmatrix --version
 failmatrix ingest https://github.com/OWNER/REPO/pull/123
 ```
 
@@ -36,13 +37,13 @@ PR ingestion searches the base repository for runs associated with the current h
 
 The default terminal report shows failed checks, grouped failures, verdicts, source links, evidence excerpts, and suggested next steps. Use `--format markdown` for a portable report, or `--format json` (also `--json`) for structured output. JSON retains the existing evidence fields, includes sanitized downloaded logs, and adds a summary. Counts are limited to collected evidence, and reports flag incomplete analysis.
 
-PR collection is capped at 300 HTTP requests. Metadata responses are capped at 8 MiB. Log downloads are capped at 1 MiB per job and 10 MiB total for the analyzed PR or run. An unfinished line at a truncation boundary is discarded. Logs with missing permissions or expired retention are marked unavailable.
+PR collection is capped at 300 HTTP requests, including retries. Metadata responses are capped at 8 MiB. Log downloads are capped at 1 MiB per job and 10 MiB total. For an oversized job response with one identified failed step, FailMatrix tries the GitHub step log within the same byte limits. JSON identifies step-only evidence. Interrupted downloads retain complete lines where available, and transient API failures can leave a partial report. Workflows marked \`action_required\` without jobs are surfaced separately from failed checks.
 
 The summary shows a category for each ingested failed job with enough log evidence. JSON includes the chosen error, detected test identifiers, exception type, stack trace, step context, and a deterministic fingerprint where available. Categories cover test, build, dependency, network, resource, timeout, lint, typecheck, configuration, permission, and unknown errors. Signs of a failure must appear in the log. A job with only an exit-code wrapper, missing logs, or unsupported content has no category or fingerprint. A partial log can yield a classification from complete lines, with its partial status preserved.
 
 Fingerprints ignore common presentation and runner differences such as ANSI colors, timestamps, runner checkout roots, and stack trace line offsets. Test identifiers, meaningful error text, and stack locations distinguish failures. The parser uses local rules, so logs from unfamiliar tools may have little classifiable evidence.
 
-Grouping requires an exact fingerprint match backed by complete log evidence and a qualified test identifier or source location. A group can contain jobs from different workflows, attempts, platforms, and Python versions if their runs and attempts match the PR's current head or merge SHA. A direct run URL can be grouped only when its current PR revision is verifiable. Unknown errors, partial or missing logs, generic messages, and unverified revisions remain separate, with reasons in JSON.
+Grouping requires an exact fingerprint match backed by complete log evidence and a qualified test identifier or source location. PR groups can span workflows, attempts, platforms, and Python versions at the current head or merge SHA. Standalone workflow groups stay within the requested run and its confirmed head SHA. Unknown errors, partial or missing logs, generic messages, and unverified revisions remain separate, with reasons in JSON.
 
 The CLI displays group IDs and counts. JSON includes every occurrence's workflow, run, attempt, job, source links, and a bounded excerpt. Each job attempt counts once. The unique failure count includes supported groups with one or more occurrences. Ungrouped occurrences have a separate count.
 
@@ -53,7 +54,7 @@ For each supported group, FailMatrix looks for push runs on the PR's base branch
 - **Possible flaky behavior** means a comparable later PR attempt passed, or the same baseline run had both a passing and matching failed attempt for the same execution.
 - **Inconclusive** means the evidence did not support another verdict. Missing runs, changed workflow files, skipped steps, and inaccessible logs do not count as passes. Ungrouped failures are not attributed.
 
-Baseline discovery is capped at ten runs, three attempts per run, 80 HTTP requests, and 4 MiB of log data per invocation, with a 1 MiB cap per log. Metadata and log classifications are cached within the invocation. No reruns are triggered. Fine-grained tokens also need Contents read access to verify workflow files.
+Baseline discovery is capped at 30 runs across three pages, three attempts per run, 80 HTTP requests, and 4 MiB of log data per invocation, with a 1 MiB cap per log. For fork PR runs without GitHub PR refs, a complete checkout record can establish the execution revision when GitHub confirms the merge commit's exact base and head parents. Metadata and log classifications are cached within the invocation. No reruns are triggered. Fine-grained tokens also need Contents read access for revision verification.
 
 FailMatrix redacts the active GitHub credential and recognizable secrets from metadata and logs before using them, and removes terminal control sequences. GitHub authorization stays on the GitHub API host, including when a log download redirects to supported storage. Redaction is pattern-based. Review reports before sharing them, since private repository details and unrecognized secrets can appear in CI data.
 
