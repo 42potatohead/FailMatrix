@@ -20,6 +20,11 @@ _NEXT_STEPS = {
     "possible flaky behavior": "Compare attempts for intermittent dependencies.",
     "inconclusive": "Verify workflow compatibility and collect accessible logs.",
 }
+_CATEGORY_STEPS = {
+    "repository_policy": "Check the PR against the reported repository rule.",
+    "performance": "Repeat the benchmark on the same runner and check the threshold.",
+    "test": "Open the failed test and source frame to reproduce the assertion locally.",
+}
 
 
 def build_report(
@@ -34,11 +39,25 @@ def build_report(
     payload["attribution"] = asdict(attribution)
     log_counts: Counter[str] = Counter()
     attempts = jobs = failed_runs_without_checks = 0
+    workflow_failures = []
     for run in payload["runs"]:
         failed_checks = 0
         attempts += len(run["attempts"])
         for attempt in run["attempts"]:
             jobs += len(attempt["jobs"])
+            outcome = attempt["metadata"].get("conclusion")
+            if not attempt["jobs"] and outcome in FAILED:
+                run_id = run["metadata"]["id"]
+                number = attempt["number"]
+                root = f"https://github.com/{evidence.target.repository}/actions/runs"
+                workflow_failures.append(
+                    {
+                        "run_id": run_id,
+                        "attempt": number,
+                        "conclusion": outcome,
+                        "url": f"{root}/{run_id}/attempts/{number}",
+                    }
+                )
             for job in attempt["jobs"]:
                 key = (run["metadata"]["id"], attempt["number"], job["metadata"]["id"])
                 result = classifications.get(key)
@@ -49,8 +68,16 @@ def build_report(
         if run["metadata"].get("conclusion") in FAILED and not failed_checks:
             failed_runs_without_checks += 1
     verdicts = payload["attribution"]["verdicts"]
+    group_categories = {group.group_id: group.category for group in grouping.groups}
     for verdict in verdicts:
         verdict["recommended_next_step"] = _NEXT_STEPS[verdict["verdict"]]
+        if verdict["verdict"] == "inconclusive" and attribution.base_sha is None:
+            verdict["recommended_next_step"] = (
+                "Use the PR URL, if known, to find comparable base-revision results."
+            )
+        advice = _CATEGORY_STEPS.get(group_categories.get(verdict["group_id"], ""))
+        if advice and verdict["verdict"] in {"inconclusive", "suspected PR regression"}:
+            verdict["recommended_next_step"] += " " + advice
 
     failed_runs = sum(run.metadata.get("conclusion") in FAILED for run in evidence.runs)
     incomplete = (
@@ -64,9 +91,27 @@ def build_report(
         or any(item["verdict"] == "inconclusive" for item in verdicts)
     )
     next_steps = []
-    if incomplete:
+    if any(item["conclusion"] == "action_required" for item in workflow_failures):
         next_steps.append(
-            "Review collection notes and verify access to failed-job logs."
+            "Open the affected Actions runs to check for approval or policy blocks."
+        )
+    if any(log_counts.get(status) for status in ("unavailable", "not_requested")):
+        next_steps.append(
+            "Check Actions read access and whether GitHub still retains the logs."
+        )
+    if any(
+        log_counts.get(status) for status in ("truncated", "timed_out", "interrupted")
+    ):
+        next_steps.append(
+            "Open the failed step in GitHub to see the remaining log evidence."
+        )
+    if log_counts.get("budget_exhausted"):
+        next_steps.append(
+            "Use a specific workflow attempt URL to narrow log collection."
+        )
+    if incomplete and not next_steps and evidence.notes:
+        next_steps.append(
+            "Review collection notes for missing workflow or job evidence."
         )
     if not evidence.runs:
         next_steps.append(
@@ -79,6 +124,7 @@ def build_report(
         "failed_check_count": len(classifications),
         "failed_run_count": failed_runs,
         "failed_runs_without_checks": failed_runs_without_checks,
+        "workflow_failures_without_jobs": workflow_failures,
         "unique_failure_count": grouping.unique_failure_count,
         "ungrouped_occurrence_count": grouping.ungrouped_occurrence_count,
         "log_status_counts": dict(sorted(log_counts.items())),
@@ -131,6 +177,10 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
     if summary["failed_runs_without_checks"]:
         count = summary["failed_runs_without_checks"]
         lines.append(f"Failed workflows without recorded failed checks: {count}.")
+    for item in summary["workflow_failures_without_jobs"]:
+        label = f"Workflow run {item['run_id']} attempt {item['attempt']}"
+        conclusion = inline(item["conclusion"].replace("_", " "))
+        lines.append(f"- {source(label, item['url'])}: {conclusion}. No jobs listed.")
     for status, count in summary["log_status_counts"].items():
         lines.append(f"Logs {inline(status.replace('_', ' '))}: {count}")
 
@@ -178,7 +228,11 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
             line = _occurrence_text(
                 item["occurrence"], inline, source, markdown=markdown
             )
-            lines.append(f"{line} · {inline(item['reason'].replace('_', ' '))}")
+            advice = _CATEGORY_STEPS.get(item["occurrence"]["category"])
+            lines.append(
+                f"{line} · {inline(item['reason'].replace('_', ' '))}"
+                + (f" · {inline(advice)}" if advice else "")
+            )
     notes = report["notes"]
     if notes and markdown:
         lines.extend(["", "## Collection notes", ""])
@@ -204,6 +258,8 @@ def _occurrence_text(job, inline, source, *, markdown: bool) -> str:
     line += f" · {source('attempt ' + str(job['attempt']), job['attempt_url'])}"
     if job["failed_step"]:
         line += f" · step {inline(job['failed_step'])}"
+    if job["test_id"]:
+        line += f" · test {inline(job['test_id'])}"
     if job["evidence_excerpt"]:
         line += f" · {inline(job['evidence_excerpt'])}"
     return line
