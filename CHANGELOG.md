@@ -8,6 +8,8 @@
 
 ## 0.1.0
 
+First public beta.
+
 - Added terminal, Markdown, and JSON diagnostic reports with coverage and next steps.
 - Added centralized secret redaction, control-sequence sanitization, and stricter GitHub request and download limits.
 
