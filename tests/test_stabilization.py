@@ -1,9 +1,10 @@
 import httpx
+import pytest
 from typer.testing import CliRunner
 
 from failmatrix.classification import classify_log
 from failmatrix.cli import app
-from failmatrix.github import GitHubClient, parse_target
+from failmatrix.github import GitHubClient, GitHubError, parse_target
 from failmatrix.grouping import group_failures
 
 TARGET = parse_target("https://github.com/org/repo/actions/runs/10")
@@ -182,3 +183,78 @@ def test_baseline_candidates_are_read_from_second_page():
     with httpx.Client(transport=httpx.MockTransport(route)) as http:
         runs = GitHubClient(http).baseline_runs("org/repo", "main", SHA)
     assert [run.metadata["id"] for run in runs] == [10, 20]
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_rate_limited_api_stops_log_and_baseline_requests(status):
+    requested = []
+
+    def route(request):
+        path = request.url.path
+        requested.append(path)
+        if path.endswith("/runs/10"):
+            return httpx.Response(200, json=run_metadata())
+        if path.endswith("/jobs"):
+            jobs = [
+                {"id": number, "status": "completed", "conclusion": "failure"}
+                for number in (20, 21)
+            ]
+            return httpx.Response(200, json={"jobs": jobs})
+        return httpx.Response(status, headers={"Retry-After": "8"})
+
+    with httpx.Client(transport=httpx.MockTransport(route)) as http:
+        client = GitHubClient(http)
+        evidence = client.collect(TARGET)
+        with pytest.raises(GitHubError, match="rate limit"):
+            client.baseline_reader().baseline_runs("org/repo", "main", SHA)
+    assert len(requested) == 3
+    assert requested[-1].endswith("/jobs/20/logs")
+    assert [job.log_status for job in evidence.runs[0].attempts[0].jobs] == [
+        "unavailable",
+        "unavailable",
+    ]
+
+
+def test_collection_time_limit_preserves_metadata_and_stops_baseline(monkeypatch):
+    now = 0.0
+    paths = []
+    monkeypatch.setattr("failmatrix.github.COLLECTION_SECONDS", 5)
+    monkeypatch.setattr("failmatrix.github.time.monotonic", lambda: now)
+
+    def route(request):
+        nonlocal now
+        assert request.extensions["timeout"]["read"] <= 5
+        paths.append(request.url.path)
+        if request.url.path.endswith("/runs/10"):
+            return httpx.Response(200, json=run_metadata())
+        now = 5.0
+        return httpx.Response(
+            200,
+            json={"jobs": [{"id": 20, "status": "completed", "conclusion": "failure"}]},
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(route)) as http:
+        client = GitHubClient(http)
+        evidence = client.collect(TARGET)
+        with pytest.raises(GitHubError, match="collection time limit"):
+            client.baseline_reader().baseline_runs("org/repo", "main", SHA)
+    assert len(paths) == 2
+    assert evidence.runs[0].attempts[0].jobs[0].log_status == "unavailable"
+    assert "collection time limit" in evidence.notes[0]
+
+
+def test_transient_failure_loading_optional_pr_does_not_drop_the_run(monkeypatch):
+    monkeypatch.setattr("failmatrix.github.time.sleep", lambda _: None)
+
+    def route(request):
+        if request.url.path.endswith("/runs/10"):
+            return httpx.Response(200, json=run_metadata(pull_requests=[{"number": 8}]))
+        if request.url.path.endswith("/pulls/8"):
+            return httpx.Response(503)
+        return httpx.Response(200, json={"jobs": []})
+
+    with httpx.Client(transport=httpx.MockTransport(route)) as http:
+        evidence = GitHubClient(http).collect(TARGET)
+    assert evidence.runs[0].metadata["id"] == 10
+    assert evidence.pull_request is None
+    assert evidence.notes[0] == "Associated PR: GitHub returned HTTP 503."

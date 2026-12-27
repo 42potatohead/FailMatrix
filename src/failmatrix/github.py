@@ -23,17 +23,30 @@ MAX_PAGES = 10
 FAILED = {"failure", "timed_out", "startup_failure", "action_required"}
 REDIRECTS = {301, 302, 303, 307, 308}
 TRANSIENT = {408, 500, 502, 503, 504}
+COLLECTION_SECONDS = 180
 
 
 class GitHubError(Exception):
     """An ingestion error safe to display without URLs or response bodies."""
 
     def __init__(
-        self, message: str, *, status: int | None = None, partial: bool = False
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        partial: bool = False,
+        rate_limited: bool = False,
     ) -> None:
         super().__init__(message)
         self.status = status
         self.partial = partial
+        self.rate_limited = rate_limited
+
+
+@dataclass
+class _CollectionLimits:
+    deadline: float
+    rate_limit_message: str | None = None
 
 
 @dataclass(frozen=True)
@@ -147,7 +160,9 @@ def _check_status(response: httpx.Response, *, log: bool) -> None:
         wait = response.headers.get("retry-after", "")
         hint = f" Wait {wait} seconds." if re.fullmatch(r"[0-9]{1,8}", wait) else ""
         raise GitHubError(
-            f"GitHub rate limit reached. Try again later.{hint}", partial=True
+            f"GitHub rate limit reached. Try again later.{hint}",
+            partial=True,
+            rate_limited=True,
         )
     if log and status in {404, 410}:
         raise GitHubError("Job logs are unavailable or expired.", status=status)
@@ -183,17 +198,31 @@ class GitHubClient:
         self._token = token
         self._redactor = Redactor(token)
         self._request_budget = request_budget
+        self._limits = _CollectionLimits(time.monotonic() + COLLECTION_SECONDS)
 
     def baseline_reader(self) -> "GitHubClient":
-        return GitHubClient(self._http, self._token, request_budget=80)
+        reader = GitHubClient(self._http, self._token, request_budget=80)
+        reader._limits = self._limits
+        return reader
 
     def _send(self, url: httpx.URL, headers: dict[str, str]) -> httpx.Response:
         for retry in range(3):
+            if self._limits.rate_limit_message is not None:
+                raise GitHubError(self._limits.rate_limit_message, partial=True)
+            remaining = self._limits.deadline - time.monotonic()
+            if remaining <= 0:
+                raise GitHubError("GitHub collection time limit reached.", partial=True)
             if self._request_budget is not None:
                 if self._request_budget <= 0:
                     raise GitHubError("GitHub request budget exhausted.", partial=True)
                 self._request_budget -= 1
-            request = httpx.Request("GET", url, headers=headers)
+            timeout = {
+                name: min(value, remaining) if value is not None else remaining
+                for name, value in self._http.timeout.as_dict().items()
+            }
+            request = httpx.Request(
+                "GET", url, headers=headers, extensions={"timeout": timeout}
+            )
             try:
                 response = self._http.send(
                     request, stream=True, follow_redirects=False, auth=None
@@ -208,7 +237,12 @@ class GitHubClient:
                         "GitHub or its log storage could not be reached after retries.",
                         partial=True,
                     ) from None
-                time.sleep(0.2 * (retry + 1))
+                time.sleep(
+                    min(
+                        0.2 * (retry + 1),
+                        max(0, self._limits.deadline - time.monotonic()),
+                    )
+                )
                 continue
             delay = response.headers.get("retry-after", "")
             if (
@@ -218,7 +252,8 @@ class GitHubClient:
             ):
                 return response
             response.close()
-            time.sleep(float(delay) if delay else 0.2 * (retry + 1))
+            pause = float(delay) if delay else 0.2 * (retry + 1)
+            time.sleep(min(pause, max(0, self._limits.deadline - time.monotonic())))
         raise AssertionError("Retry loop must return or raise.")
 
     @contextmanager
@@ -254,7 +289,12 @@ class GitHubClient:
                     ):
                         url = self._linked_url(url, response.headers["location"])
                         continue
-                    _check_status(response, log=log)
+                    try:
+                        _check_status(response, log=log)
+                    except GitHubError as error:
+                        if error.rate_limited and use_api:
+                            self._limits.rate_limit_message = str(error)
+                        raise
                     yield response
                     return
                 finally:
@@ -288,7 +328,7 @@ class GitHubClient:
             yield from response.iter_raw()
 
     def _page(self, url: httpx.URL) -> tuple[dict[str, Any], httpx.URL | None]:
-        deadline = time.monotonic() + 30
+        deadline = min(time.monotonic() + 30, self._limits.deadline)
         with self._response(url) as response:
             if (
                 response.headers.get("content-encoding", "identity").lower()
@@ -431,7 +471,7 @@ class GitHubClient:
         limit = min(limit, MAX_LOG_BYTES)
         if limit <= 0:
             return b"", "budget_exhausted"
-        deadline = time.monotonic() + 30
+        deadline = min(time.monotonic() + 30, self._limits.deadline)
         with self._response(API.join(path), log=True, step=step) as response:
             if (
                 response.headers.get("content-encoding", "identity").lower()
@@ -444,10 +484,10 @@ class GitHubClient:
             data = bytearray()
             try:
                 for chunk in self._chunks(response):
-                    if time.monotonic() > deadline:
-                        return bytes(data), "timed_out"
                     remaining = limit - len(data)
                     data.extend(chunk[:remaining])
+                    if time.monotonic() > deadline:
+                        return bytes(data), "timed_out"
                     if len(data) == limit:
                         status = (
                             "downloaded"
@@ -510,7 +550,7 @@ class GitHubClient:
                 try:
                     evidence.pull_request = self._get(f"{root}/pulls/{refs.pop()}")
                 except GitHubError as error:
-                    if error.status not in {403, 404}:
+                    if not error.partial and error.status not in {403, 404}:
                         raise
                     evidence.notes.append(f"Associated PR: {error}")
         else:
