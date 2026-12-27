@@ -71,6 +71,7 @@ def exercise(
     rerun=False,
     unavailable=False,
     evidence=None,
+    parents=None,
 ):
     requests = []
     baseline = {
@@ -100,6 +101,10 @@ def exercise(
                 return httpx.Response(403)
             return httpx.Response(
                 200, json={"workflow_runs": [baseline], "total_count": 1}
+            )
+        if path == f"{ROOT}/commits/{MERGE}" and parents is not None:
+            return httpx.Response(
+                200, json={"parents": [{"sha": sha} for sha in parents]}
             )
         if path == f"{ROOT}/contents/{PATH}":
             ref = request.url.params["ref"]
@@ -140,6 +145,30 @@ def test_passing_exact_base_config_suggests_regression():
     assert ref.workflow_blob_sha == "same-blob"
     assert ref.sha == BASE and ref.url.endswith("/20/job/200")
     assert not any(url.path.endswith("/logs") for url in requests)
+
+
+@pytest.mark.parametrize(
+    "parents, supported", [((BASE, HEAD), True), ((HEAD, BASE), False)]
+)
+def test_fork_checkout_requires_exact_merge_parents(parents, supported):
+    evidence = pr_evidence()
+    evidence.runs[0].metadata["pull_requests"] = []
+    job = evidence.runs[0].attempts[0].jobs[0]
+    job.log = (
+        f'[command]"C:\\Program Files\\Git\\bin\\git.exe" -c protocol.version=2 fetch '
+        f"origin +{MERGE}:refs/remotes/pull/5/merge\n"
+        '[command]"C:\\Program Files\\Git\\bin\\git.exe" checkout --force '
+        "refs/remotes/pull/5/merge\n"
+        f"[command]git log -1 --format=%H\n{MERGE}\n{LOG}"
+    )
+    verdict, requests = exercise(evidence=evidence, parents=parents)
+    assert any(item.path.endswith(f"/commits/{MERGE}") for item in requests)
+    if supported:
+        assert verdict.verdict == "suspected PR regression"
+        assert verdict.baselines[0].relation == "passing_baseline"
+    else:
+        assert verdict.verdict == "inconclusive"
+        assert not verdict.baselines
 
 
 def test_matching_failure_preserves_fingerprint_and_excerpt():
