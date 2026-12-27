@@ -2,6 +2,8 @@
 
 FailMatrix is a local-first Python CLI for diagnosing GitHub pull request CI failures. It collects GitHub Actions evidence, groups repeated failures, and uses comparable base-branch jobs to explain which failures may be new, pre-existing, or flaky.
 
+Version **0.1.0** is the first public beta. It supports GitHub.com and GitHub Actions on Python 3.11 or later.
+
 ## Quick start
 
 From a local checkout, with Python 3.11 or later and [uv](https://docs.astral.sh/uv/):
@@ -12,7 +14,7 @@ uv run --locked failmatrix --help
 uv run --locked failmatrix version
 ```
 
-To install version 0.1.0 from a wheel built locally, run:
+After the PyPI release is available, install the beta with `uv tool install failmatrix==0.1.0`. To try the release candidate from a local wheel:
 
 ```sh
 uv build
@@ -59,3 +61,5 @@ Baseline discovery is capped at 30 runs across three pages, three attempts per r
 FailMatrix redacts the active GitHub credential and recognizable secrets from metadata and logs before using them, and removes terminal control sequences. GitHub authorization stays on the GitHub API host, including when a log download redirects to supported storage. Redaction is pattern-based. Review reports before sharing them, since private repository details and unrecognized secrets can appear in CI data.
 
 See the [0.1.0 changelog](CHANGELOG.md), [roadmap](docs/ROADMAP.md), [release validation](docs/RELEASE_VALIDATION.md), and [contribution guide](CONTRIBUTING.md). FailMatrix uses the [Apache 2.0 license](LICENSE).
+
+Full authenticated runs can hit network limits or encounter unavailable logs. A partial report covers only collected evidence. See the [release procedure](docs/RELEASING.md) for publisher configuration.
