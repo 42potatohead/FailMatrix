@@ -21,8 +21,18 @@ app = typer.Typer(
 )
 
 
+def _version_flag(enabled: bool) -> None:
+    if enabled:
+        version()
+        raise typer.Exit()
+
+
 @app.callback()
-def main() -> None:
+def main(
+    show_version: Annotated[
+        bool, typer.Option("--version", is_eager=True, callback=_version_flag)
+    ] = False,
+) -> None:
     """Expose FailMatrix commands as a command group."""
 
 
