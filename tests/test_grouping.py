@@ -149,8 +149,10 @@ def test_only_current_verified_pr_revision_can_be_grouped():
     direct = Evidence(Target("org/repo", "run", 100), runs=[current])
     report, _ = group_failures(direct)
     assert report.revision is None
-    assert report.unique_failure_count == 0
-    assert report.ungrouped_occurrence_count == 2
+    assert report.unique_failure_count == 1
+    assert report.groups[0].occurrences[0].job_id == 1
+    assert report.ungrouped_occurrence_count == 1
+    assert report.ungrouped[0].occurrence.job_id == 2
 
 
 def test_group_id_changes_with_revision_and_ignores_duplicate_api_records():
