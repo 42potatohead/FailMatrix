@@ -1,10 +1,28 @@
 # FailMatrix
 
+[![PyPI](https://img.shields.io/pypi/v/failmatrix.svg)](https://pypi.org/project/failmatrix/)
+[![CI](https://github.com/Mohit-25-tech/FailMatrix/actions/workflows/ci.yml/badge.svg)](https://github.com/Mohit-25-tech/FailMatrix/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](https://github.com/Mohit-25-tech/FailMatrix/blob/main/pyproject.toml)
+[![Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
 FailMatrix is a local-first Python CLI for diagnosing GitHub pull request CI failures. It collects GitHub Actions evidence, groups repeated failures, and uses comparable base-branch jobs to explain which failures may be new, pre-existing, or flaky.
+
+Use it to turn scattered failed checks into a report with source links and explicit evidence limits. Exact, supported fingerprints can group across workflows; baseline verdicts require comparable jobs at the exact base revision. Analysis is deterministic and GitHub access is read-only.
 
 Version **0.1.0** is the first public beta. It supports GitHub.com and GitHub Actions on Python 3.11 or later.
 
 ## Quick start
+
+Once `0.1.0` is available on PyPI:
+
+```sh
+uv tool install failmatrix==0.1.0
+failmatrix --version
+failmatrix ingest https://github.com/OWNER/REPO/pull/123
+failmatrix ingest --format markdown https://github.com/OWNER/REPO/pull/123 > report.md
+```
+
+Replace `OWNER/REPO/pull/123` with a real GitHub pull request. For authenticated log access, set `GH_TOKEN` or sign in with `gh auth login` first. A public PR can still have inaccessible logs.
 
 From a local checkout, with Python 3.11 or later and [uv](https://docs.astral.sh/uv/):
 
@@ -14,7 +32,7 @@ uv run --locked failmatrix --help
 uv run --locked failmatrix version
 ```
 
-After the PyPI release is available, install the beta with `uv tool install failmatrix==0.1.0`. To try the release candidate from a local wheel:
+To try the release candidate from a local wheel:
 
 ```sh
 uv build
@@ -25,6 +43,20 @@ failmatrix ingest https://github.com/OWNER/REPO/pull/123
 ```
 
 ## Collect GitHub Actions evidence
+
+A checked-in [synthetic end-to-end fixture](tests/test_end_to_end.py) verifies a report with four failed checks, two supported groups, and both a suspected regression and an observed pre-existing failure. Its terminal and Markdown reports include `Failed checks observed: 4`, the two verdicts, source links, and next steps. Run `uv run --locked pytest tests/test_end_to_end.py` to reproduce this example without GitHub access. Real results depend on available logs and comparable baseline runs.
+
+Selected lines from that verified Markdown report (synthetic repository and commits):
+
+```text
+# FailMatrix CI report
+Collected 2 runs, 2 attempts, 4 jobs.
+Failed checks observed: 4 job attempts across 2 failed workflows.
+Logs downloaded: 4
+Failure grouping: 4 occurrences, 2 unique supported failures, 0 ungrouped.
+Attribution: observed pre-existing failure
+Attribution: suspected PR regression
+```
 
 ```sh
 uv run --locked failmatrix ingest https://github.com/OWNER/REPO/pull/123
