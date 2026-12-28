@@ -1,12 +1,15 @@
 import json
+from copy import deepcopy
 
 import pytest
 from typer.testing import CliRunner
 
 from failmatrix import cli
 from failmatrix.attribution import Attribution, Reference, Verdict
-from failmatrix.github import Attempt, Evidence, Job, Run
-from failmatrix.reporting import render_text
+from failmatrix.github import Attempt, Evidence, Job, Run, parse_target
+from failmatrix.grouping import group_failures
+from failmatrix.reporting import build_report, render_text
+from failmatrix.security import Redactor
 
 SHA = "1" * 40
 BASE = "2" * 40
@@ -131,6 +134,29 @@ def test_markdown_escapes_untrusted_content_and_keeps_github_links(monkeypatch):
     assert "&lt;img src=x&gt;" in result.stdout
     assert "## Collection notes" in result.stdout
     assert TOKEN not in result.stdout
+
+
+def test_repeated_reports_redact_private_copies_without_changing_inputs():
+    steps = [{"name": f"Run {TOKEN}", "api_key": "unsafe-value"}]
+    job = Job({"id": 11, "steps": steps, "labels": (TOKEN,)}, "unavailable")
+    metadata = {"id": 10, "head_sha": SHA, "conclusion": "failure"}
+    run = Run(metadata, [Attempt(1, metadata, [job])])
+    evidence = Evidence(parse_target(URL), runs=[run], notes=[TOKEN])
+    grouping, classifications = group_failures(evidence)
+    attribution = Attribution(None, None, [], grouping.ungrouped_occurrence_count)
+    inputs = (evidence, grouping, classifications, attribution)
+    original = deepcopy(inputs)
+
+    report = build_report(*inputs, Redactor(TOKEN))
+    again = build_report(*inputs, Redactor(TOKEN))
+    assert json.dumps(report) == json.dumps(again)
+    assert report["notes"] == ["[redacted]"]
+    result = report["runs"][0]["attempts"][0]["jobs"][0]["metadata"]
+    assert result["steps"] == [{"name": "Run [redacted]", "api_key": "[redacted]"}]
+    assert result["labels"] == ["[redacted]"]
+    result["steps"].clear()
+    assert inputs == original
+    assert report != again
 
 
 def test_json_formats_preserve_schema_and_redact_all_nested_evidence(monkeypatch):
