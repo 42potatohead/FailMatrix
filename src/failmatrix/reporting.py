@@ -17,7 +17,7 @@ Report = dict[str, Any]
 _NEXT_STEPS = {
     "suspected PR regression": "Reproduce the job and inspect related PR changes.",
     "observed pre-existing failure": "Review the linked base failure for context.",
-    "possible flaky behavior": "Compare attempts for intermittent dependencies.",
+    "possible flaky behavior": "Compare linked attempts and their logs.",
     "inconclusive": "Verify workflow compatibility and collect accessible logs.",
 }
 _CATEGORY_STEPS = {
