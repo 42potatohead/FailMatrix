@@ -54,11 +54,14 @@ uv run --locked twine check --strict dist/*
 ```
 
 Dependabot checks uv dependencies and pinned Actions weekly. Review its PRs
-through the same checks. Keep fork workflow tokens read-only and disable the
-repository options to send write tokens or secrets to fork pull requests.
-CI runs on ordinary pull requests with hosted runners and disables persisted
-checkout credentials. CodeQL scans Python source without a build step and
-requests security event upload permission. Only the separate manual tag
+through the same checks. Keep fork workflow tokens read-only and disable the repository options to send
+write tokens or secrets to fork pull requests. Require approval for all
+external contributors so fork PR workflows wait for maintainer approval before
+executing; see the [CI approval guide](docs/CI_APPROVAL.md) for the exact
+repository setting, review checklist, and preserved required checks. CI runs on
+ordinary pull requests with hosted runners and disables persisted checkout
+credentials. CodeQL scans Python source without a build step and requests
+security event upload permission. Only the separate manual tag
 publishing job uses the PyPI environment and OIDC. Configure its environment
 protections as described in the [release procedure](docs/RELEASING.md).
 
