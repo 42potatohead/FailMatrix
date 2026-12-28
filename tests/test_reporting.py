@@ -30,15 +30,28 @@ def fixture(monkeypatch, *, flaky=False):
             "downloaded",
             "FAILED tests/test_cart.py::test_item - AssertionError: expected stock",
         )
-        missing = Job(
-            {"id": 12, "html_url": "javascript:alert(1)", "api_key": "unsafe-value"},
-            "unavailable",
-        )
+        attempts = [Attempt(1, metadata, [good])]
+        notes = []
+        if flaky:
+            metadata = {**metadata, "conclusion": "success", "run_attempt": 2}
+            passed = Job({"id": 13, "status": "completed", "conclusion": "success"})
+            attempts.append(Attempt(2, metadata, [passed]))
+        else:
+            missing = Job(
+                {
+                    "id": 12,
+                    "html_url": "javascript:alert(1)",
+                    "api_key": "unsafe-value",
+                },
+                "unavailable",
+            )
+            attempts[0].jobs.append(missing)
+            notes.append(f"Job 12 logs unavailable. Protected credential: {TOKEN}")
         return Evidence(
             target,
             {"number": 3, "head": {"sha": SHA}, "base": {"sha": BASE, "ref": "main"}},
-            [Run(metadata, [Attempt(1, metadata, [good, missing])])],
-            [f"Job 12 logs unavailable. Protected credential: {TOKEN}"],
+            [Run(metadata, attempts)],
+            notes,
         )
 
     def attribute(evidence, grouping, github):
@@ -130,6 +143,9 @@ def test_json_formats_preserve_schema_and_redact_all_nested_evidence(monkeypatch
     report = json.loads(legacy.stdout)
     assert report == json.loads(explicit.stdout)
     assert report["summary"]["failed_check_count"] == 2
+    assert report["summary"]["failed_attempt_count"] == 1
+    assert report["summary"]["failed_run_count"] == 1
+    assert report["summary"]["failed_runs_without_checks"] == 0
     assert report["summary"]["analysis_status"] == "incomplete"
     assert report["grouping"]["unique_failure_count"] == 1
     verdict = report["attribution"]["verdicts"][0]
@@ -142,6 +158,34 @@ def test_invalid_format_does_not_echo_input():
     result = CliRunner().invoke(cli.app, ["ingest", "--format", TOKEN, URL])
     assert result.exit_code == 1
     assert TOKEN not in result.output
+
+
+@pytest.mark.parametrize("format_name", ["terminal", "markdown"])
+def test_passing_rerun_keeps_failed_attempt_in_summary(monkeypatch, format_name):
+    fixture(monkeypatch, flaky=True)
+    result = CliRunner().invoke(cli.app, ["ingest", "--format", format_name, URL])
+    assert result.exit_code == 0
+    assert "Failed checks observed: 1 job attempt." in result.stdout
+    assert "Failed workflow attempts: 1 of 2 collected." in result.stdout
+    assert "Runs whose latest attempt failed: 0 of 1." in result.stdout
+    assert "Attribution: possible flaky behavior" in result.stdout
+
+
+def test_passing_rerun_preserves_both_attempts_and_latest_run_count(monkeypatch):
+    fixture(monkeypatch, flaky=True)
+    result = CliRunner().invoke(cli.app, ["ingest", "--json", URL])
+    assert result.exit_code == 0
+    report = json.loads(result.stdout)
+    summary = report["summary"]
+    assert summary["failed_check_count"] == 1
+    assert summary["failed_attempt_count"] == 1
+    assert summary["failed_run_count"] == 0
+    first, latest = report["runs"][0]["attempts"]
+    assert (first["number"], first["metadata"]["conclusion"]) == (1, "failure")
+    assert (latest["number"], latest["metadata"]["conclusion"]) == (2, "success")
+    verdict = report["attribution"]["verdicts"][0]
+    assert verdict["verdict"] == "possible flaky behavior"
+    assert verdict["pr_reruns"][0]["job_id"] == 13
 
 
 def test_flaky_next_step_compares_attempts_and_logs(monkeypatch):
@@ -170,6 +214,7 @@ def test_report_count_grammar(count, suffix, group_sizes, markdown):
             "attempt_count": count,
             "job_count": count,
             "failed_check_count": count,
+            "failed_attempt_count": count,
             "failed_run_count": count,
             "analysis_status": "complete_for_collected_runs",
             "failed_runs_without_checks": 0,
@@ -201,10 +246,9 @@ def test_report_count_grammar(count, suffix, group_sizes, markdown):
         f"Collected {count} run{suffix}, {count} attempt{suffix}, {count} job{suffix}."
         in rendered
     )
-    assert (
-        f"Failed checks observed: {count} job attempt{suffix} "
-        f"across {count} failed workflow{suffix}." in rendered
-    )
+    assert f"Failed checks observed: {count} job attempt{suffix}." in rendered
+    assert f"Failed workflow attempts: {count} of {count} collected." in rendered
+    assert f"Runs whose latest attempt failed: {count} of {count}." in rendered
     assert (
         f"Failure grouping: {sum(group_sizes)} occurrence{suffix}, "
         f"{count} unique supported failure{suffix}, 0 ungrouped." in rendered

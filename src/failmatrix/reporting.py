@@ -38,14 +38,18 @@ def build_report(
     payload["grouping"] = asdict(grouping)
     payload["attribution"] = asdict(attribution)
     log_counts: Counter[str] = Counter()
-    attempts = jobs = failed_runs_without_checks = 0
+    attempts = failed_attempts = 0
+    jobs = failed_runs_without_checks = 0
     workflow_failures = []
     for run in payload["runs"]:
-        failed_checks = 0
+        latest = run["metadata"].get("run_attempt", 1)
+        latest_has_failed_check = False
         attempts += len(run["attempts"])
         for attempt in run["attempts"]:
             jobs += len(attempt["jobs"])
             outcome = attempt["metadata"].get("conclusion")
+            if outcome in FAILED:
+                failed_attempts += 1
             if not attempt["jobs"] and outcome in FAILED:
                 run_id = run["metadata"]["id"]
                 number = attempt["number"]
@@ -62,10 +66,11 @@ def build_report(
                 key = (run["metadata"]["id"], attempt["number"], job["metadata"]["id"])
                 result = classifications.get(key)
                 if result is not None:
-                    failed_checks += 1
+                    if attempt["number"] == latest:
+                        latest_has_failed_check = True
                     job["classification"] = asdict(result)
                     log_counts[result.evidence_status] += 1
-        if run["metadata"].get("conclusion") in FAILED and not failed_checks:
+        if run["metadata"].get("conclusion") in FAILED and not latest_has_failed_check:
             failed_runs_without_checks += 1
     verdicts = payload["attribution"]["verdicts"]
     group_categories = {group.group_id: group.category for group in grouping.groups}
@@ -122,6 +127,7 @@ def build_report(
         "attempt_count": attempts,
         "job_count": jobs,
         "failed_check_count": len(classifications),
+        "failed_attempt_count": failed_attempts,
         "failed_run_count": failed_runs,
         "failed_runs_without_checks": failed_runs_without_checks,
         "workflow_failures_without_jobs": workflow_failures,
@@ -173,15 +179,18 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
             f"{_counted(summary['attempt_count'], 'attempt')}, "
             f"{_counted(summary['job_count'], 'job')}.",
             "Failed checks observed: "
-            f"{_counted(summary['failed_check_count'], 'job attempt')} "
-            f"across {_counted(summary['failed_run_count'], 'failed workflow')}.",
+            f"{_counted(summary['failed_check_count'], 'job attempt')}.",
+            f"Failed workflow attempts: {summary['failed_attempt_count']} "
+            f"of {summary['attempt_count']} collected.",
+            f"Runs whose latest attempt failed: {summary['failed_run_count']} "
+            f"of {summary['run_count']}.",
         ]
     )
     if summary["analysis_status"] == "incomplete":
         lines.append("Analysis incomplete. Counts cover collected evidence only.")
     if summary["failed_runs_without_checks"]:
         count = summary["failed_runs_without_checks"]
-        lines.append(f"Failed workflows without recorded failed checks: {count}.")
+        lines.append(f"Latest run failures without recorded failed checks: {count}.")
     for item in summary["workflow_failures_without_jobs"]:
         label = f"Workflow run {item['run_id']} attempt {item['attempt']}"
         conclusion = inline(item["conclusion"].replace("_", " "))
