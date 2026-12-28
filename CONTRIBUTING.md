@@ -28,3 +28,36 @@ These are small areas to investigate, subject to a focused issue and tests:
 Start with a [bug report](.github/ISSUE_TEMPLATE/bug_report.md) or [feature request](.github/ISSUE_TEMPLATE/feature_request.md) describing the exact case. Read the [code of conduct](CODE_OF_CONDUCT.md) before participating.
 
 Use synthetic or sanitized fixtures. Remove credentials and private CI data from issues and pull requests. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
+## CI and required merge checks
+
+For pull requests into `main`, configure the branch ruleset to require `quality`,
+`dependency-review`, `analyze` (CodeQL), and all six `Tests (OS, Python)` checks.
+The Linux jobs use `ubuntu-latest` with Python 3.11, 3.12, 3.13 and 3.14.
+Windows uses `windows-latest` with 3.11 and 3.14. Select the exact check names
+from GitHub after their first run. Enable the dependency graph for dependency
+review and use advanced setup for CodeQL. The dependency review job checks PR
+dependency changes reported by GitHub and fails on moderate or higher severity.
+
+Linux 3.11 runs the full suite under coverage and displays missing lines. The
+minimum statement coverage is 92% across the installed package. The quality
+job runs Ruff, mypy across all source modules, a distribution build, strict
+Twine checks, and an installation of the wheel in a fresh environment outside
+the checkout. To reproduce the additional checks locally, run:
+
+```sh
+uv run --locked coverage run -m pytest
+uv run --locked coverage report
+uv run --locked mypy
+uv build
+uv run --locked twine check --strict dist/*
+```
+
+Dependabot checks uv dependencies and pinned Actions weekly. Review its PRs
+through the same checks. Keep fork workflow tokens read-only and disable the
+repository options to send write tokens or secrets to fork pull requests.
+CI runs on ordinary pull requests with hosted runners and disables persisted
+checkout credentials. CodeQL scans Python source without a build step and
+requests security event upload permission. Only the separate manual tag
+publishing job uses the PyPI environment and OIDC. Configure its environment
+protections as described in the [release procedure](docs/RELEASING.md).

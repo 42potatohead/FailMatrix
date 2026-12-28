@@ -215,7 +215,7 @@ def group_failures(evidence: Evidence) -> tuple[Grouping, dict[JobKey, Classific
                 else:
                     group = grouped.get(result.fingerprint)
                     if group is None:
-                        scope = (
+                        scope: list[str | int] = (
                             [revision.repository, revision.pr_number, revision.head_sha]
                             if revision is not None
                             else [
