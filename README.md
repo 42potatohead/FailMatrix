@@ -94,4 +94,6 @@ FailMatrix redacts the active GitHub credential and recognizable secrets from me
 
 See the [0.1.0 changelog](CHANGELOG.md), [roadmap](docs/ROADMAP.md), [release validation](docs/RELEASE_VALIDATION.md), and [contribution guide](CONTRIBUTING.md). FailMatrix uses the [Apache 2.0 license](LICENSE).
 
+Historical [PyTorch and pandas case studies](docs/CASE_STUDIES.md) show repeated-failure grouping and the limits of a targeted baseline verdict. They include source links and reproduction commands; fresh results depend on current GitHub evidence access.
+
 Full authenticated runs can hit network limits or encounter unavailable logs. A partial report covers only collected evidence. See the [release procedure](docs/RELEASING.md) for publisher configuration.
