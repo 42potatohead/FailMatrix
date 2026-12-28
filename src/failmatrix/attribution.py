@@ -144,6 +144,17 @@ def _pr_execution_sha(evidence: Evidence, run: Run, base_sha: str) -> str | None
     return None
 
 
+def _fetches_refspec(args: str, refspec: str) -> bool:
+    tokens = iter(args.split())
+    for token in tokens:
+        if token != "-c":
+            return token == "fetch" and refspec in tokens
+        key, _, value = next(tokens, "").partition("=")
+        if not key or not value:
+            return False
+    return False
+
+
 def _checkout_recorded(job: Job, number: int, merge: str) -> bool:
     if job.log_status != "downloaded" or job.log_scope != "job" or not job.log:
         return False
@@ -158,10 +169,7 @@ def _checkout_recorded(job: Job, number: int, merge: str) -> bool:
         if not command:
             continue
         args = line[command.end() :]
-        if (
-            re.match(r"(?:-c \S+=\S+ )*fetch\b", args)
-            and f"+{merge}:{ref}" in args.split()
-        ):
+        if _fetches_refspec(args, f"+{merge}:{ref}"):
             fetched = True
         elif args.startswith("checkout "):
             checked_out = fetched and args.split()[-1] == ref
