@@ -42,7 +42,8 @@ def build_report(
     jobs = failed_runs_without_checks = 0
     workflow_failures = []
     for run in payload["runs"]:
-        failed_checks = 0
+        latest = run["metadata"].get("run_attempt", 1)
+        latest_has_failed_check = False
         attempts += len(run["attempts"])
         for attempt in run["attempts"]:
             jobs += len(attempt["jobs"])
@@ -65,10 +66,11 @@ def build_report(
                 key = (run["metadata"]["id"], attempt["number"], job["metadata"]["id"])
                 result = classifications.get(key)
                 if result is not None:
-                    failed_checks += 1
+                    if attempt["number"] == latest:
+                        latest_has_failed_check = True
                     job["classification"] = asdict(result)
                     log_counts[result.evidence_status] += 1
-        if run["metadata"].get("conclusion") in FAILED and not failed_checks:
+        if run["metadata"].get("conclusion") in FAILED and not latest_has_failed_check:
             failed_runs_without_checks += 1
     verdicts = payload["attribution"]["verdicts"]
     group_categories = {group.group_id: group.category for group in grouping.groups}

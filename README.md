@@ -72,6 +72,7 @@ uv run --locked failmatrix ingest --format markdown https://github.com/OWNER/REP
 - `failed_check_count` counts failed job attempts across the collected attempts.
 - `failed_attempt_count` counts collected workflow attempts with a failure conclusion, including attempts with no listed jobs.
 - `failed_run_count` counts runs whose latest conclusion indicates failure, even when you request only an earlier attempt. The individual outcomes remain in `runs[].attempts[].metadata.conclusion`.
+- `failed_runs_without_checks` counts those failed runs for which no failed check was collected from the latest attempt. An earlier job failure cannot explain a later startup failure. Selecting only an earlier attempt also leaves the latest attempt's checks uncollected.
 
 Workflow failure conclusions include `failure`, `timed_out`, `startup_failure` and `action_required`.
 

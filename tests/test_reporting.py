@@ -145,6 +145,7 @@ def test_json_formats_preserve_schema_and_redact_all_nested_evidence(monkeypatch
     assert report["summary"]["failed_check_count"] == 2
     assert report["summary"]["failed_attempt_count"] == 1
     assert report["summary"]["failed_run_count"] == 1
+    assert report["summary"]["failed_runs_without_checks"] == 0
     assert report["summary"]["analysis_status"] == "incomplete"
     assert report["grouping"]["unique_failure_count"] == 1
     verdict = report["attribution"]["verdicts"][0]
