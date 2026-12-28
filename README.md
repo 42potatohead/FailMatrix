@@ -51,7 +51,9 @@ Selected lines from that verified Markdown report (synthetic repository and comm
 ```text
 # FailMatrix CI report
 Collected 2 runs, 2 attempts, 4 jobs.
-Failed checks observed: 4 job attempts across 2 failed workflows.
+Failed checks observed: 4 job attempts.
+Failed workflow attempts: 2 of 2 collected.
+Runs whose latest attempt failed: 2 of 2.
 Logs downloaded: 4
 Failure grouping: 4 occurrences, 2 unique supported failures, 0 ungrouped.
 Attribution: observed pre-existing failure
@@ -64,6 +66,14 @@ uv run --locked failmatrix ingest https://github.com/OWNER/REPO/actions/runs/456
 uv run --locked failmatrix ingest --json https://github.com/OWNER/REPO/actions/runs/456 > evidence.json
 uv run --locked failmatrix ingest --format markdown https://github.com/OWNER/REPO/pull/123 > report.md
 ```
+
+**How reruns affect the counts.** If two jobs fail on the first attempt and the rerun succeeds, collecting both attempts shows two failed job attempts, one failed workflow attempt and zero runs whose latest attempt failed. The JSON `summary` keeps these counts separate.
+
+- `failed_check_count` counts failed job attempts across the collected attempts.
+- `failed_attempt_count` counts collected workflow attempts with a failure conclusion, including attempts with no listed jobs.
+- `failed_run_count` counts runs whose latest conclusion indicates failure, even when you request only an earlier attempt. The individual outcomes remain in `runs[].attempts[].metadata.conclusion`.
+
+Workflow failure conclusions include `failure`, `timed_out`, `startup_failure` and `action_required`.
 
 To inspect one specific attempt of a run instead of every available attempt, append `/attempts/N` to the run URL. Replace `456` with the run ID from the Actions run URL and `2` with the attempt number you want, and request Markdown output with `--format markdown`:
 
