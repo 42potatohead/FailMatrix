@@ -267,7 +267,9 @@ def _occurrence_text(job, inline, source, *, markdown: bool) -> str:
     heading = source(label, job["job_url"]) if markdown else label
     line = f"- {heading}: {category} ({status})"
     if not markdown:
-        line += f" · {source('source', job['job_url'])}"
+        source_segment = source("source", job["job_url"])
+        if source_segment != "source":
+            line += f" · {source_segment}"
     if job["workflow_name"] or job["job_name"]:
         identity = " / ".join(
             name for name in (job["workflow_name"], job["job_name"]) if name

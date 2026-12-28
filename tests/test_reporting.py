@@ -109,6 +109,8 @@ def test_terminal_report_explains_incomplete_analysis_and_next_steps(monkeypatch
     assert "observed pre-existing failure" in result.stdout
     assert "https://github.com/org/repo/actions/runs/9/job/19" in result.stdout
     assert "Review the linked base failure" in result.stdout
+    assert "source https://github.com/org/repo/actions/runs/10/job/11" in result.stdout
+    assert "· source ·" not in result.stdout
     assert "Job 12 logs unavailable" in result.stderr
     assert TOKEN not in result.output
     assert "\x1b" not in result.output and "\u202e" not in result.output
