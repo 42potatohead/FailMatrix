@@ -198,6 +198,7 @@ def attribute_failures(
     api = github.baseline_reader()
     repository = evidence.target.repository
     root = f"https://github.com/{repository}/actions/runs"
+    discovery_error: str | None = None
     try:
         candidates = sorted(
             api.baseline_runs(repository, branch, sha), key=lambda r: r.metadata["id"]
@@ -205,8 +206,6 @@ def attribute_failures(
     except GitHubError as error:
         candidates = []
         discovery_error = str(error)
-    else:
-        discovery_error = None
     runs = {run.metadata["id"]: run for run in evidence.runs}
     remaining = BASELINE_LOG_BYTES
 
