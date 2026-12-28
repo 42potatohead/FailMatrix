@@ -9,20 +9,20 @@ FailMatrix is a local-first Python CLI for diagnosing GitHub pull request CI fai
 
 Use it to turn scattered failed checks into a report with source links and explicit evidence limits. Exact, supported fingerprints can group across workflows; baseline verdicts require comparable jobs at the exact base revision. Analysis is deterministic and GitHub access is read-only.
 
-Version **0.1.1** is the upcoming patch for the public beta. It supports GitHub.com and GitHub Actions on Python 3.11 or later.
+Version **0.1.1** is available on [PyPI](https://pypi.org/project/failmatrix/0.1.1/). It supports GitHub.com and GitHub Actions on Python 3.11 or later.
 
 ## Quick start
 
-Once `0.1.1` is available on PyPI:
+Install with [uv](https://docs.astral.sh/uv/) and try these public examples:
 
 ```sh
 uv tool install failmatrix==0.1.1
 failmatrix --version
-failmatrix ingest https://github.com/OWNER/REPO/pull/123
-failmatrix ingest --format markdown https://github.com/OWNER/REPO/pull/123 > report.md
+failmatrix ingest https://github.com/Mohit-25-tech/FailMatrix/pull/23
+failmatrix ingest --format markdown https://github.com/pallets/click/actions/runs/48371594464 > report.md
 ```
 
-Replace `OWNER/REPO/pull/123` with a real GitHub pull request. For authenticated log access, set `GH_TOKEN` or sign in with `gh auth login` first. A public PR can still have inaccessible logs.
+For authenticated log access, set `GH_TOKEN` or sign in with `gh auth login` first. A public PR can still have inaccessible logs.
 
 From a local checkout, with Python 3.11 or later and [uv](https://docs.astral.sh/uv/):
 
@@ -32,7 +32,7 @@ uv run --locked failmatrix --help
 uv run --locked failmatrix version
 ```
 
-To try the release candidate from a local wheel:
+To install a wheel built from the v0.1.1 checkout:
 
 ```sh
 uv build
@@ -105,3 +105,5 @@ See the [0.1.1 changelog](CHANGELOG.md), [roadmap](docs/ROADMAP.md), [release va
 Historical [PyTorch and pandas case studies](docs/CASE_STUDIES.md) show repeated-failure grouping and the limits of a targeted baseline verdict. They include source links and reproduction commands; fresh results depend on current GitHub evidence access.
 
 Full authenticated runs can hit network limits or encounter unavailable logs. A partial report covers only collected evidence. See the [release procedure](docs/RELEASING.md) for publisher configuration.
+
+The [published-wheel audit](docs/POST_RELEASE_AUDIT.md) records live examples and coverage limits. Join the [feedback discussion](https://github.com/Mohit-25-tech/FailMatrix/discussions/24) or browse [contributor issues](https://github.com/Mohit-25-tech/FailMatrix/issues).
