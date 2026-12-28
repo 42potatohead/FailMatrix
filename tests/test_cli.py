@@ -124,5 +124,5 @@ def test_ingest_classifies_downloaded_logs_without_classifying_missing_logs(
     assert summary.exit_code == 0
     assert "Job 123: test (downloaded)" in summary.stdout
     assert "Job 124: insufficient evidence (unavailable)" in summary.stdout
-    assert "3 occurrences, 1 unique supported failures, 1 ungrouped" in summary.stdout
+    assert "3 occurrences, 1 unique supported failure, 1 ungrouped" in summary.stdout
     assert group["group_id"] in summary.stdout

@@ -1,10 +1,12 @@
 import json
 
+import pytest
 from typer.testing import CliRunner
 
 from failmatrix import cli
 from failmatrix.attribution import Attribution, Reference, Verdict
 from failmatrix.github import Attempt, Evidence, Job, Run
+from failmatrix.reporting import render_text
 
 SHA = "1" * 40
 BASE = "2" * 40
@@ -155,3 +157,63 @@ def test_flaky_next_step_compares_attempts_and_logs(monkeypatch):
         in result.stdout
     )
     assert "Next step: Compare linked attempts and their logs." in result.stdout
+
+
+@pytest.mark.parametrize("markdown", [False, True])
+@pytest.mark.parametrize(
+    ("count", "suffix", "group_sizes"), [(0, "s", ()), (1, "", (1,)), (2, "s", (1, 2))]
+)
+def test_report_count_grammar(count, suffix, group_sizes, markdown):
+    report = {
+        "summary": {
+            "run_count": count,
+            "attempt_count": count,
+            "job_count": count,
+            "failed_check_count": count,
+            "failed_run_count": count,
+            "analysis_status": "complete_for_collected_runs",
+            "failed_runs_without_checks": 0,
+            "workflow_failures_without_jobs": [],
+            "log_status_counts": {},
+            "recommended_next_steps": [],
+        },
+        "pull_request": None,
+        "grouping": {
+            "occurrence_count": sum(group_sizes),
+            "unique_failure_count": count,
+            "ungrouped_occurrence_count": 0,
+            "groups": [
+                {
+                    "group_id": f"F{i}",
+                    "category": "test",
+                    "occurrence_count": group_size,
+                    "occurrences": [],
+                }
+                for i, group_size in enumerate(group_sizes)
+            ],
+            "ungrouped": [],
+        },
+        "attribution": {"verdicts": []},
+        "notes": [],
+    }
+    rendered = render_text(report, markdown=markdown)
+    assert (
+        f"Collected {count} run{suffix}, {count} attempt{suffix}, {count} job{suffix}."
+        in rendered
+    )
+    assert (
+        f"Failed checks observed: {count} job attempt{suffix} "
+        f"across {count} failed workflow{suffix}." in rendered
+    )
+    assert (
+        f"Failure grouping: {sum(group_sizes)} occurrence{suffix}, "
+        f"{count} unique supported failure{suffix}, 0 ungrouped." in rendered
+    )
+    if count:
+        heading = "## F0  test  1 occurrence" if markdown else "F0  test  1 occurrence"
+        assert heading in rendered.splitlines()
+    if count == 2:
+        heading = (
+            "## F1  test  2 occurrences" if markdown else "F1  test  2 occurrences"
+        )
+        assert heading in rendered.splitlines()
