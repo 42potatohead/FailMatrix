@@ -46,4 +46,4 @@ The benchmark includes CLI parsing, synthetic request handling, evidence process
 
 The wheel and source archive for 0.1.0 were checked with Twine and the wheel was installed into a clean Python 3.11 environment and exercised outside the checkout. The artifacts use Core Metadata 2.4 for compatibility with Twine 6.2 while retaining the Apache-2.0 license declaration.
 
-The public PyPI lookup for `failmatrix` returned HTTP 404 at verification time. That lookup establishes only that no public listing was visible. Upload permissions and final name acceptance are still unverified. No release or upload was made.
+During this pre-release audit, the public PyPI lookup for `failmatrix` returned HTTP 404 at verification time. That lookup establishes only that no public listing was visible. This check predates publication. See the [0.1.1 published-wheel audit](POST_RELEASE_AUDIT.md) for current installation results.
