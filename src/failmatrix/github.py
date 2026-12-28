@@ -481,26 +481,31 @@ class GitHubClient:
                 != "identity"
             ):
                 return b"", "unsupported_encoding"
-            size = response.headers.get("content-length", "")
-            if prefer_step and re.fullmatch(r"[0-9]{1,16}", size) and int(size) > limit:
+            header = response.headers.get("content-length", "")
+            size = int(header) if re.fullmatch(r"[0-9]{1,16}", header) else None
+            if prefer_step and size is not None and size > limit:
                 return b"", "use_failed_step"
             data = bytearray()
             try:
-                for chunk in self._chunks(response):
+                chunks = self._chunks(response)
+                for chunk in chunks:
                     remaining = limit - len(data)
                     data.extend(chunk[:remaining])
                     if time.monotonic() > deadline:
                         return bytes(data), "timed_out"
                     if len(data) == limit:
-                        status = (
-                            "downloaded"
-                            if len(chunk) == remaining
-                            and response.headers.get("content-length") == str(limit)
-                            else "truncated"
-                        )
                         if b"\0" in data:
-                            status = "unsupported_content"
-                        return bytes(data), status
+                            return bytes(data), "unsupported_content"
+                        if len(chunk) > remaining:
+                            return bytes(data), "truncated"
+                        if size is not None:
+                            complete = size == limit
+                        else:
+                            # At the cap, distinguish EOF from one more chunk.
+                            complete = next(chunks, None) is None
+                            if time.monotonic() > deadline:
+                                return bytes(data), "timed_out"
+                        return bytes(data), "downloaded" if complete else "truncated"
             except (
                 httpx.TimeoutException,
                 httpx.NetworkError,

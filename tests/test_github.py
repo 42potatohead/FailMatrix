@@ -161,6 +161,58 @@ def test_direct_attempt_collects_linked_pr_and_only_selected_attempt():
     assert [a.number for a in evidence.runs[0].attempts] == [2]
 
 
+@pytest.mark.parametrize(
+    ("ending", "status", "text"),
+    [
+        ("eof", "downloaded", "ok\nxy"),
+        ("overflow", "truncated", "ok\n"),
+        ("interrupted", "interrupted", "ok\n"),
+        ("late_eof", "timed_out", "ok\n"),
+    ],
+)
+def test_chunked_log_at_byte_limit(monkeypatch, ending, status, text):
+    now = 0.0
+    monkeypatch.setattr(github.time, "monotonic", lambda: now)
+
+    class Stream(httpx.SyncByteStream):
+        def __iter__(self):
+            nonlocal now
+            yield b"ok\n"
+            yield b"xy"
+            if ending == "overflow":
+                yield b"z\n"
+                pytest.fail("reading must stop at the first evidence of overflow")
+            if ending == "interrupted":
+                raise httpx.ReadError("stream interrupted")
+            if ending == "late_eof":
+                now += 31
+
+    def handler(request):
+        return httpx.Response(200, stream=Stream())
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        reader = GitHubClient(client)
+        raw, actual = reader.baseline_log("org/repo", 20, 5)
+        assert raw == b"ok\nxy"
+        assert actual == status
+        assert reader.log_text(raw, actual) == text
+
+
+@pytest.mark.parametrize(("size", "status"), [("5", "downloaded"), ("6", "truncated")])
+def test_declared_log_size_needs_no_lookahead(size, status):
+    class Stream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"abcde"
+            pytest.fail("the advertised size already resolves the boundary")
+
+    def handler(request):
+        return httpx.Response(200, headers={"Content-Length": size}, stream=Stream())
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        reader = GitHubClient(client)
+        assert reader.baseline_log("org/repo", 20, 5) == (b"abcde", status)
+
+
 def test_redirect_strips_credentials_and_enforces_log_budgets(monkeypatch):
     monkeypatch.setattr(github, "MAX_LOG_BYTES", 5)
     monkeypatch.setattr(github, "MAX_TOTAL_LOG_BYTES", 8)
