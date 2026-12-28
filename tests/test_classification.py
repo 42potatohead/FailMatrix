@@ -129,3 +129,20 @@ def test_extracts_go_and_unittest_cases():
     assert classify_log(unittest, "downloaded").test_ids == (
         "test_create (tests.test_items.ItemTests)",
     )
+
+
+def test_bazel_action_count_does_not_change_the_failure_fingerprint():
+    target = "//tests/math:sum_test (Aborted)"
+    log = f"FAIL: {target}\nINFO: Build completed, 1 test FAILED, 24240 total actions"
+    first = classify_log(log, "downloaded")
+    second = classify_log(log.replace("24240", "24241"), "downloaded")
+    assert first.fingerprint == second.fingerprint
+    assert first.fingerprint is not None
+    assert first.message == f"FAIL: {target}"
+    assert first.primary_test_id == target
+
+
+def test_bazel_summary_alone_is_not_failure_evidence():
+    summary = "INFO: Build completed, 2 tests FAILED, 107 total actions"
+    assert classify_log(summary, "downloaded").fingerprint is None
+    assert classify_log("2 tests failed", "downloaded").category == "test"

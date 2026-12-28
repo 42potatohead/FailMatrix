@@ -171,3 +171,24 @@ def test_non_test_source_diagnostics_can_group():
     report, _ = group_failures(evidence(run))
     assert report.groups[0].category == "lint"
     assert report.groups[0].occurrence_count == 2
+
+
+def test_bazel_target_requires_more_than_a_build_summary_to_group():
+    target = "//tests/math:sum_test (Aborted)"
+    summary = "INFO: Build completed, 1 test FAILED, 24240 total actions"
+    log = f"FAIL: {target}\n{summary}"
+    detail = f"FAIL: {target}\nAssertionError: expected 3\n{summary}"
+    run = workflow(
+        100,
+        [
+            failed_job(1, log),
+            failed_job(2, detail),
+            failed_job(3, detail.replace("24240", "24241")),
+            failed_job(4, detail.replace(":sum_test", ":other_test")),
+            failed_job(5, detail.replace(":sum_test", ":")),
+        ],
+    )
+    report, _ = group_failures(evidence(run))
+    assert [item.occurrence.job_id for item in report.ungrouped] == [1, 5]
+    assert report.ungrouped[0].reason == "insufficient_evidence"
+    assert sorted(group.occurrence_count for group in report.groups) == [1, 2]
