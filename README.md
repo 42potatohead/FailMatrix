@@ -65,6 +65,14 @@ uv run --locked failmatrix ingest --json https://github.com/OWNER/REPO/actions/r
 uv run --locked failmatrix ingest --format markdown https://github.com/OWNER/REPO/pull/123 > report.md
 ```
 
+To inspect one specific attempt of a run instead of every available attempt, append `/attempts/N` to the run URL. Replace `456` with the run ID from the Actions run URL and `2` with the attempt number you want, and request Markdown output with `--format markdown`:
+
+```sh
+uv run --locked failmatrix ingest --format markdown https://github.com/OWNER/REPO/actions/runs/456/attempts/2 > report.md
+```
+
+Use the attempt URL when you already know which try you care about — for example, to look only at the failed first attempt after a rerun passed, or only at the rerun itself, without collecting the other attempts of the same run. Supply the pull request URL instead when the question is whether a failure is new or pre-existing on that PR: PR ingestion collects the runs associated with the PR head and merge SHA and compares against comparable base-branch jobs, which a single run or attempt URL does not set up.
+
 FailMatrix uses `GH_TOKEN`, then `GITHUB_TOKEN`, then the active `gh` login for github.com. Without credentials it tries anonymous access. Use `--anonymous` to bypass local credentials for public metadata. GitHub can require authentication for job logs even when the repository is public. For a fine-grained token, grant read access to Actions and Pull requests on the target repository.
 
 PR ingestion searches the base repository for runs associated with the current head and available merge SHA, including runs GitHub omits from the PR list on fork workflows. GitHub may omit associations or runs created for other commits. Run URLs collect available attempts, and an `/attempts/N` suffix selects one attempt. Incomplete runs return the evidence available at collection time. Listings stop at ten pages per query and indicate when a limit may have hidden results.
