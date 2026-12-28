@@ -20,6 +20,9 @@ MAX_ISSUES = 3
 MAX_SOURCES = 4
 MAX_DIFF = 5_000
 MAX_CONTEXT_BYTES = 120_000
+MAX_REVIEW_PAGES = 5
+REVIEW_HEADER = "Gemini advisory review for commit "
+REVIEW_AUTHOR = "github-actions[bot]"
 SEVERITIES = ("high", "medium", "low")
 SHA = re.compile(r"[a-f0-9]{40}")
 REFERENCE = re.compile(
@@ -66,6 +69,10 @@ class ReviewError(Exception):
     """An error safe to display without API response details."""
 
 
+class RateLimitError(ReviewError):
+    """Raised when GitHub or Gemini rejects a request due to rate limiting."""
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -87,7 +94,15 @@ def request_json(url, headers, *, payload=None, optional=False, limit=512_000):
     except HTTPError as exc:
         if optional and exc.code == 404:
             return None
-        raise ReviewError(f"Review API request failed (HTTP {exc.code}).") from None
+        headers = {key.lower(): value for key, value in (exc.headers or {}).items()}
+        rate_limited = exc.code == 429 or (
+            exc.code == 403
+            and (
+                headers.get("x-ratelimit-remaining") == "0" or "retry-after" in headers
+            )
+        )
+        error_type = RateLimitError if rate_limited else ReviewError
+        raise error_type(f"Review API request failed (HTTP {exc.code}).") from None
     except (URLError, OSError, ValueError):
         raise ReviewError(
             "Review API returned an invalid or unavailable response."
@@ -177,7 +192,7 @@ def format_review(result, paths, head, credentials):
         value = "".join(char for char in value if char.isprintable())
         return chr(96) + " ".join(value.replace(chr(96), "'").split()) + chr(96)
 
-    lines = [f"Gemini advisory review for commit {head[:12]} (bounded sample)."]
+    lines = [f"{REVIEW_HEADER}{head[:12]} (bounded sample)."]
     ranked = []
     for item in findings:
         if not isinstance(item, dict):
@@ -203,6 +218,30 @@ def format_review(result, paths, head, credentials):
     return "\n\n".join(lines)
 
 
+def already_reviewed(get, pull, head):
+    prefix = f"{REVIEW_HEADER}{head[:12]} "
+    for page in range(1, MAX_REVIEW_PAGES + 1):
+        reviews = get(f"{pull}/reviews?per_page=100&page={page}", optional=True)
+        if not isinstance(reviews, list) or not reviews:
+            return False
+        for item in reviews:
+            if not isinstance(item, dict):
+                continue
+            user = item.get("user")
+            body = item.get("body")
+            if (
+                isinstance(user, dict)
+                and user.get("login") == REVIEW_AUTHOR
+                and item.get("commit_id") == head
+                and isinstance(body, str)
+                and body.startswith(prefix)
+            ):
+                return True
+        if len(reviews) < 100:
+            return False
+    return False
+
+
 def review(number, github_token, api_key):
     if not re.fullmatch(r"[1-9][0-9]{0,8}", number):
         raise ReviewError("Provide a positive pull request number.")
@@ -220,6 +259,10 @@ def review(number, github_token, api_key):
 
     pr = get(pull)
     head, base = revision(pr)
+    if pr.get("draft"):
+        return "skipped_draft"
+    if already_reviewed(get, pull, head):
+        return "skipped_duplicate"
     context = collect(get, pull, pr, base, credentials)
     if not context["diffs"]:
         raise ReviewError("No supported textual diff was available to review.")
@@ -244,21 +287,44 @@ def review(number, github_token, api_key):
         },
     )
     body = format_review(result, context["diffs"], head, credentials)
-    if revision(get(pull)) != (head, base):
+    latest = get(pull)
+    if revision(latest) != (head, base):
         raise ReviewError("PR revision changed during review. Dispatch again.")
+    if latest.get("draft"):
+        return "skipped_draft"
+    if already_reviewed(get, pull, head):
+        return "skipped_duplicate"
     get(
         f"{pull}/reviews", payload={"commit_id": head, "event": "COMMENT", "body": body}
     )
+    return "posted"
 
 
-if __name__ == "__main__":
+def main():
     try:
-        review(
+        status = review(
             os.getenv("PR_NUMBER", ""),
             os.getenv("GH_TOKEN", ""),
             os.getenv("GEMINI_API_KEY", ""),
         )
+    except RateLimitError as error:
+        print(f"::warning::{error}")
+        return 0
     except ReviewError as error:
-        sys.exit(str(error))
+        print(str(error), file=sys.stderr)
+        return 1
     except (KeyError, IndexError, TypeError, ValueError):
-        sys.exit("Unexpected API response. Check the PR before retrying.")
+        print(
+            "Unexpected API response. Check the PR before retrying.",
+            file=sys.stderr,
+        )
+        return 1
+    if status == "skipped_draft":
+        print("Skipped draft PR.")
+    elif status == "skipped_duplicate":
+        print("Skipped PR: commit already has a Gemini advisory review.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
