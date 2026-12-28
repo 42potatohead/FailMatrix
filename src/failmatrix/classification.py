@@ -239,11 +239,11 @@ def classify_log(
             source_assertion = None
             continue
         if summary or test:
-            test_id = (
-                summary[1]
-                if summary
-                else next(group for group in test.groups() if group)
-            )
+            if summary:
+                test_id = summary[1]
+            else:
+                assert test is not None
+                test_id = next(group for group in test.groups() if group)
             if test_id not in test_ids:
                 test_ids.append(test_id)
             trace = []
