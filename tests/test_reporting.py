@@ -1,10 +1,12 @@
 import json
 
+import pytest
 from typer.testing import CliRunner
 
 from failmatrix import cli
 from failmatrix.attribution import Attribution, Reference, Verdict
 from failmatrix.github import Attempt, Evidence, Job, Run
+from failmatrix.reporting import render_text
 
 SHA = "1" * 40
 BASE = "2" * 40
@@ -120,3 +122,56 @@ def test_invalid_format_does_not_echo_input():
     result = CliRunner().invoke(cli.app, ["ingest", "--format", TOKEN, URL])
     assert result.exit_code == 1
     assert TOKEN not in result.output
+
+
+@pytest.mark.parametrize("markdown", [False, True])
+@pytest.mark.parametrize(("count", "suffix"), [(0, "s"), (1, ""), (2, "s")])
+def test_report_count_grammar(count, suffix, markdown):
+    report = {
+        "summary": {
+            "run_count": count,
+            "attempt_count": count,
+            "job_count": count,
+            "failed_check_count": count,
+            "failed_run_count": count,
+            "analysis_status": "complete_for_collected_runs",
+            "failed_runs_without_checks": 0,
+            "workflow_failures_without_jobs": [],
+            "log_status_counts": {},
+            "recommended_next_steps": [],
+        },
+        "pull_request": None,
+        "grouping": {
+            "occurrence_count": count,
+            "unique_failure_count": count,
+            "ungrouped_occurrence_count": 0,
+            "groups": [
+                {
+                    "group_id": f"F{i}",
+                    "category": "test",
+                    "occurrence_count": 1,
+                    "occurrences": [],
+                }
+                for i in range(count)
+            ],
+            "ungrouped": [],
+        },
+        "attribution": {"verdicts": []},
+        "notes": [],
+    }
+    rendered = render_text(report, markdown=markdown)
+    assert (
+        f"Collected {count} run{suffix}, {count} attempt{suffix}, {count} job{suffix}."
+        in rendered
+    )
+    assert (
+        f"Failed checks observed: {count} job attempt{suffix} "
+        f"across {count} failed workflow{suffix}." in rendered
+    )
+    assert (
+        f"Failure grouping: {count} occurrence{suffix}, "
+        f"{count} unique supported failure{suffix}, 0 ungrouped." in rendered
+    )
+    if count:
+        heading = "## F0  test  1 occurrence" if markdown else "F0  test  1 occurrence"
+        assert heading in rendered.splitlines()

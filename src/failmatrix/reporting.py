@@ -143,6 +143,10 @@ def _inline(value: object, *, markdown: bool) -> str:
     return re.sub(r"([\\\x60*_{}\[\]()!#:|~])", r"\\\1", escape(text, quote=False))
 
 
+def _counted(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
 def render_text(report: Report, *, markdown: bool = False) -> str:
     """Render human-readable terminal or safely escaped Markdown output."""
     summary = report["summary"]
@@ -165,11 +169,12 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
         )
     lines.extend(
         [
-            f"Collected {summary['run_count']} runs, "
-            f"{summary['attempt_count']} attempts, "
-            f"{summary['job_count']} jobs.",
-            f"Failed checks observed: {summary['failed_check_count']} job attempts "
-            f"across {summary['failed_run_count']} failed workflows.",
+            f"Collected {_counted(summary['run_count'], 'run')}, "
+            f"{_counted(summary['attempt_count'], 'attempt')}, "
+            f"{_counted(summary['job_count'], 'job')}.",
+            "Failed checks observed: "
+            f"{_counted(summary['failed_check_count'], 'job attempt')} "
+            f"across {_counted(summary['failed_run_count'], 'failed workflow')}.",
         ]
     )
     if summary["analysis_status"] == "incomplete":
@@ -185,11 +190,15 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
         lines.append(f"Logs {inline(status.replace('_', ' '))}: {count}")
 
     grouping = report["grouping"]
+    unique_failures = _counted(
+        grouping["unique_failure_count"], "unique supported failure"
+    )
     lines.extend(
         [
             "",
-            f"Failure grouping: {grouping['occurrence_count']} occurrences, "
-            f"{grouping['unique_failure_count']} unique supported failures, "
+            "Failure grouping: "
+            f"{_counted(grouping['occurrence_count'], 'occurrence')}, "
+            f"{unique_failures}, "
             f"{grouping['ungrouped_occurrence_count']} ungrouped.",
         ]
     )
@@ -197,7 +206,7 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
     for group in grouping["groups"]:
         heading = (
             f"{group['group_id']}  {group['category']}  "
-            f"{group['occurrence_count']} occurrences"
+            f"{_counted(group['occurrence_count'], 'occurrence')}"
         )
         lines.extend(["", f"## {heading}" if markdown else heading, ""])
         verdict = verdicts.get(group["group_id"])
