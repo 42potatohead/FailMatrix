@@ -136,6 +136,51 @@ def test_markdown_escapes_untrusted_content_and_keeps_github_links(monkeypatch):
     assert TOKEN not in result.stdout
 
 
+def _report_for(evidence):
+    grouping, classifications = group_failures(evidence)
+    attribution = Attribution(None, None, [], grouping.ungrouped_occurrence_count)
+    return build_report(evidence, grouping, classifications, attribution, Redactor())
+
+
+def test_empty_pr_separates_markdown_notes_from_next_steps():
+    evidence = Evidence(
+        parse_target("https://github.com/org/repo/pull/3"),
+        {"number": 3, "head": {"sha": SHA}, "base": {"sha": BASE}},
+        notes=["No associated workflow runs were found for the current PR."],
+    )
+    rendered = render_text(_report_for(evidence), markdown=True)
+    assert (
+        "## Collection notes\n\n"
+        "- No associated workflow runs were found for the current PR.\n\n"
+        "Next step: Review collection notes"
+    ) in rendered
+
+
+@pytest.mark.parametrize("markdown", [False, True])
+@pytest.mark.parametrize("with_logs", [False, True])
+def test_jobless_failure_separates_bullets_from_summary(markdown, with_logs):
+    metadata = {"id": 10, "head_sha": SHA, "conclusion": "failure"}
+    runs = [Run(metadata, [Attempt(1, metadata, [])])]
+    if with_logs:
+        job = Job(
+            {"id": 11, "name": "test", "conclusion": "failure"},
+            "downloaded",
+            "FAILED tests/test_cart.py::test_item - AssertionError: expected stock",
+        )
+        other = {**metadata, "id": 20}
+        runs.append(Run(other, [Attempt(1, other, [job])]))
+    evidence = Evidence(
+        parse_target("https://github.com/org/repo/pull/3"),
+        runs=runs,
+        notes=["Run 10 attempt 1: GitHub reports failure and listed no jobs."],
+    )
+    rendered = render_text(_report_for(evidence), markdown=markdown)
+    following = "Logs downloaded: 1" if with_logs else "Failure grouping:"
+    assert f"No jobs listed.\n\n{following}" in rendered
+    if markdown:
+        assert "and listed no jobs.\n\nNext step: Review collection notes" in rendered
+
+
 def test_repeated_reports_redact_private_copies_without_changing_inputs():
     steps = [{"name": f"Run {TOKEN}", "api_key": "unsafe-value"}]
     job = Job({"id": 11, "steps": steps, "labels": (TOKEN,)}, "unavailable")
