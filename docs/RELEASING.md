@@ -1,17 +1,24 @@
-# FailMatrix 0.1.0 public beta
+# Preparing FailMatrix 0.1.1
 
-The first release uses package version `0.1.0` and Git tag `v0.1.0`. The beta label describes the support level. The distribution version is `0.1.0`.
+The patch includes the checkout parsing security fix and the contributor changes
+listed in the [changelog](../CHANGELOG.md). Before authorizing a tag, merge
+the reviewed release changes into main, verify its required checks, and confirm
+that the package metadata, installed CLI, wheel and source archive agree on
+0.1.1. Run the validations in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
-Before authorizing a release, confirm the release commit is on `main`, CI is green, and the version, changelog, wheel, and source archive agree. The publishing workflow runs only when manually dispatched for `v0.1.0`; it checks the tag version and commit ancestry before building and checking its own artifacts.
+Keep the existing v0.1.0 release-tag ruleset and PyPI deployment policy.
+The pypi environment also allows the exact v0.1.1 tag and requires maintainer
+approval. For an authorized release, use the reviewed main commit and manually
+dispatch publish-pypi.yml at refs/tags/v0.1.1. The build verifies the commit's
+ancestry and package version, then checks both distributions with strict Twine.
 
-Configure a GitHub Actions environment named `pypi` with required approval, disable self-review where available, and restrict deployments to the `v0.1.0` tag. Protect that tag with a repository ruleset that restricts creation and prevents updates and deletion. In PyPI, configure a [pending trusted publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) for the first upload with these values:
+Confirm the PyPI trusted publisher is configured for project failmatrix,
+owner Mohit-25-tech, repository FailMatrix, workflow publish-pypi.yml and
+environment pypi. Only the environment-gated publish job requests an OIDC
+token. After publication, verify both artifacts and install the exact version
+from PyPI in a clean environment.
 
-| Field | Value |
-| --- | --- |
-| PyPI project | `failmatrix` |
-| GitHub owner | `Mohit-25-tech` |
-| Repository | `FailMatrix` |
-| Workflow filename | `publish-pypi.yml` |
-| Environment | `pypi` |
-
-The build job has read-only repository access. The separate, environment-gated publish job uses GitHub OIDC with `id-token: write` and needs no PyPI token secret. The first trusted upload creates the PyPI project if PyPI accepts the name. Review the [release validation results](RELEASE_VALIDATION.md) before approval.
+The OpenSSF Scorecard workflow reports advisory results in its Actions job
+summary on main updates, weekly, or on manual dispatch. CodeRabbit, Copilot
+and the manual Gemini review are optional. Maintainers merge through PRs
+after the required CI, dependency review and CodeQL checks pass.
