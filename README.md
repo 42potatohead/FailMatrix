@@ -9,14 +9,14 @@ FailMatrix is a local-first Python CLI for diagnosing GitHub pull request CI fai
 
 Use it to turn scattered failed checks into a report with source links and explicit evidence limits. Exact, supported fingerprints can group across workflows; baseline verdicts require comparable jobs at the exact base revision. Analysis is deterministic and GitHub access is read-only.
 
-Version **0.1.0** is the first public beta. It supports GitHub.com and GitHub Actions on Python 3.11 or later.
+Version **0.1.1** is the upcoming patch for the public beta. It supports GitHub.com and GitHub Actions on Python 3.11 or later.
 
 ## Quick start
 
-Once `0.1.0` is available on PyPI:
+Once `0.1.1` is available on PyPI:
 
 ```sh
-uv tool install failmatrix==0.1.0
+uv tool install failmatrix==0.1.1
 failmatrix --version
 failmatrix ingest https://github.com/OWNER/REPO/pull/123
 failmatrix ingest --format markdown https://github.com/OWNER/REPO/pull/123 > report.md
@@ -36,7 +36,7 @@ To try the release candidate from a local wheel:
 
 ```sh
 uv build
-uv tool install ./dist/failmatrix-0.1.0-py3-none-any.whl
+uv tool install ./dist/failmatrix-0.1.1-py3-none-any.whl
 failmatrix version
 failmatrix --version
 failmatrix ingest https://github.com/OWNER/REPO/pull/123
@@ -100,7 +100,7 @@ Baseline discovery is capped at 30 runs across three pages, three attempts per r
 
 FailMatrix redacts the active GitHub credential and recognizable secrets from metadata and logs before using them, and removes terminal control sequences. GitHub authorization stays on the GitHub API host, including when a log download redirects to supported storage. Redaction is pattern-based. Review reports before sharing them, since private repository details and unrecognized secrets can appear in CI data.
 
-See the [0.1.0 changelog](CHANGELOG.md), [roadmap](docs/ROADMAP.md), [release validation](docs/RELEASE_VALIDATION.md), and [contribution guide](CONTRIBUTING.md). FailMatrix uses the [Apache 2.0 license](LICENSE).
+See the [0.1.1 changelog](CHANGELOG.md), [roadmap](docs/ROADMAP.md), [release validation](docs/RELEASE_VALIDATION.md), and [contribution guide](CONTRIBUTING.md). FailMatrix uses the [Apache 2.0 license](LICENSE).
 
 Historical [PyTorch and pandas case studies](docs/CASE_STUDIES.md) show repeated-failure grouping and the limits of a targeted baseline verdict. They include source links and reproduction commands; fresh results depend on current GitHub evidence access.
 

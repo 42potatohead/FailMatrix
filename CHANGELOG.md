@@ -1,10 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (unreleased)
+
+- Replace the checkout evidence regex with a linear parser for Git fetch options. Exact refspec and merge-parent verification are preserved.
+- Clarify the next step for possible flaky failures and document collecting a single workflow attempt.
+- Add cross-platform CI, CodeQL, dependency review, advisory Scorecard, and an optional maintainer-triggered Gemini review.
 
 - Improve pytest diagnostics, same-run grouping, workflow-only outcomes, and baseline discovery.
 - Retrieve oversized logs by failed step when available and retain partial evidence on transient errors.
-- Add the \`--version\` flag alongside the existing version command.
+- Add the `--version` flag alongside the existing version command.
 
 ## 0.1.0
 
