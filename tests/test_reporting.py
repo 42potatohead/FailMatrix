@@ -14,7 +14,7 @@ URL = "https://github.com/org/repo/actions/runs/10"
 TOKEN = "example-opaque-token"
 
 
-def fixture(monkeypatch):
+def fixture(monkeypatch, *, flaky=False):
     def collect(self, target):
         metadata = {
             "id": 10,
@@ -52,6 +52,26 @@ def fixture(monkeypatch):
             "matching_baseline_failure",
             excerpt=f"Evidence contained {TOKEN}",
         )
+        if flaky:
+            rerun = Reference(
+                10,
+                2,
+                13,
+                42,
+                SHA,
+                "https://github.com/org/repo/actions/runs/10/job/13",
+                "passing_pr_rerun",
+            )
+            verdict = Verdict(
+                grouping.groups[0].group_id,
+                "possible flaky behavior",
+                ["Comparable attempts produced different outcomes."],
+                [],
+                [rerun],
+            )
+            return Attribution(
+                BASE, "main", [verdict], grouping.ungrouped_occurrence_count
+            )
         verdict = Verdict(
             grouping.groups[0].group_id,
             "observed pre-existing failure",
@@ -124,9 +144,26 @@ def test_invalid_format_does_not_echo_input():
     assert TOKEN not in result.output
 
 
+def test_flaky_next_step_compares_attempts_and_logs(monkeypatch):
+    fixture(monkeypatch, flaky=True)
+    result = CliRunner().invoke(cli.app, ["ingest", "--format", "markdown", URL])
+    assert result.exit_code == 0
+    assert "Attribution: possible flaky behavior" in result.stdout
+    assert (
+        "[Job 11](https://github.com/org/repo/actions/runs/10/job/11)" in result.stdout
+    )
+    assert (
+        "[PR rerun](https://github.com/org/repo/actions/runs/10/job/13)"
+        in result.stdout
+    )
+    assert "Next step: Compare linked attempts and their logs." in result.stdout
+
+
 @pytest.mark.parametrize("markdown", [False, True])
-@pytest.mark.parametrize(("count", "suffix"), [(0, "s"), (1, ""), (2, "s")])
-def test_report_count_grammar(count, suffix, markdown):
+@pytest.mark.parametrize(
+    ("count", "suffix", "group_sizes"), [(0, "s", ()), (1, "", (1,)), (2, "s", (1, 2))]
+)
+def test_report_count_grammar(count, suffix, group_sizes, markdown):
     report = {
         "summary": {
             "run_count": count,
@@ -142,17 +179,17 @@ def test_report_count_grammar(count, suffix, markdown):
         },
         "pull_request": None,
         "grouping": {
-            "occurrence_count": count,
+            "occurrence_count": sum(group_sizes),
             "unique_failure_count": count,
             "ungrouped_occurrence_count": 0,
             "groups": [
                 {
                     "group_id": f"F{i}",
                     "category": "test",
-                    "occurrence_count": 1,
+                    "occurrence_count": group_size,
                     "occurrences": [],
                 }
-                for i in range(count)
+                for i, group_size in enumerate(group_sizes)
             ],
             "ungrouped": [],
         },
@@ -169,9 +206,14 @@ def test_report_count_grammar(count, suffix, markdown):
         f"across {count} failed workflow{suffix}." in rendered
     )
     assert (
-        f"Failure grouping: {count} occurrence{suffix}, "
+        f"Failure grouping: {sum(group_sizes)} occurrence{suffix}, "
         f"{count} unique supported failure{suffix}, 0 ungrouped." in rendered
     )
     if count:
         heading = "## F0  test  1 occurrence" if markdown else "F0  test  1 occurrence"
+        assert heading in rendered.splitlines()
+    if count == 2:
+        heading = (
+            "## F1  test  2 occurrences" if markdown else "F1  test  2 occurrences"
+        )
         assert heading in rendered.splitlines()

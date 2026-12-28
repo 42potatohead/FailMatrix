@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from failmatrix.attribution import attribute_failures
+from failmatrix.attribution import _fetches_refspec, attribute_failures
 from failmatrix.github import (
     Attempt,
     Evidence,
@@ -169,6 +169,26 @@ def test_fork_checkout_requires_exact_merge_parents(parents, supported):
     else:
         assert verdict.verdict == "inconclusive"
         assert not verdict.baselines
+
+
+@pytest.mark.parametrize(
+    "prefix, expected",
+    [
+        ("fetch", True),
+        ("-c protocol.version=2 -c custom.value=a=b fetch", True),
+        ("-c missing fetch", False),
+        ("-c =value fetch", False),
+        ("-c key= fetch", False),
+        ("fetch-pack", False),
+        ("status fetch", False),
+        ("-c protocol.version=2 " * 3000 + "fetch", True),
+        ("-c protocol.version=2 " * 3000 + "status", False),
+    ],
+)
+def test_fetch_requires_subcommand_and_exact_refspec(prefix, expected):
+    refspec = f"+{MERGE}:refs/remotes/pull/5/merge"
+    assert _fetches_refspec(f"{prefix} origin {refspec}", refspec) is expected
+    assert not _fetches_refspec(f"{prefix} origin {refspec}-other", refspec)
 
 
 def test_matching_failure_preserves_fingerprint_and_excerpt():
