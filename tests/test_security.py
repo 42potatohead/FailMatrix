@@ -8,6 +8,18 @@ from failmatrix.security import Redactor, github_source_url
 RUN = "https://github.com/org/repo/actions/runs/10"
 
 
+def test_redactor_only_reuses_lists_when_requested():
+    redactor = Redactor("fixture-value")
+    rows = [{"fixture-value": "sample\u202e", "password": "private"}]
+    data = {"jobs": rows}
+    expected = {"jobs": [{"[redacted]": "sample", "password": "[redacted]"}]}
+    assert redactor.data(data) == expected
+    assert rows == [{"fixture-value": "sample\u202e", "password": "private"}]
+    result = redactor.data(data, reuse_lists=True)
+    assert result == expected
+    assert result["jobs"] is rows
+
+
 def test_redactor_removes_control_sequences_credentials_and_signed_queries():
     raw = (
         "\x1b]8;;https://hidden.test\x07visible\x1b]8;;\x07\n"

@@ -139,7 +139,9 @@ def build_report(
         else "complete_for_collected_runs",
         "recommended_next_steps": next_steps,
     }
-    return redactor.data(payload)
+    # asdict copied the input lists. Replace their contents one item at a
+    # time so the raw and sanitized job trees don't have to coexist.
+    return redactor.data(payload, reuse_lists=True)
 
 
 def _inline(value: object, *, markdown: bool) -> str:
