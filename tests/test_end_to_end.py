@@ -139,6 +139,34 @@ def run_case(jobs_per_workflow=2, output_format="json"):
     return result.stdout, requests
 
 
+def test_direct_failed_attempt_keeps_latest_passing_run_result():
+    run_path = f"{ROOT}/actions/runs/10"
+    first = _run(10, HEAD, 1, "push")
+    responses = {
+        run_path: {**first, "run_attempt": 2, "conclusion": "success"},
+        f"{run_path}/attempts/1": first,
+        f"{run_path}/attempts/1/jobs": {"jobs": [_job(10, 0)]},
+    }
+
+    def handler(request):
+        if request.url.path == f"{ROOT}/actions/jobs/10000/logs":
+            return httpx.Response(200, content=b"FAILED test_cart.py - AssertionError")
+        return httpx.Response(200, json=responses[request.url.path])
+
+    url = "https://github.com/example/project/actions/runs/10/attempts/1"
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    with (
+        patch("failmatrix.cli.httpx.Client", return_value=client),
+        patch.dict(os.environ, {"GH_TOKEN": TOKEN}),
+    ):
+        result = CliRunner().invoke(app, ["ingest", "--json", url])
+    assert result.exit_code == 0
+    report = json.loads(result.stdout)
+    assert [a["number"] for a in report["runs"][0]["attempts"]] == [1]
+    assert report["summary"]["failed_attempt_count"] == 1
+    assert report["summary"]["failed_run_count"] == 0
+
+
 def test_pr_ingestion_to_structured_attribution_report():
     output, requests = run_case()
     payload = json.loads(output)
