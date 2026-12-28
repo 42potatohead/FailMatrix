@@ -1,6 +1,7 @@
 import json
 from importlib.metadata import version
 
+import pytest
 from typer.testing import CliRunner
 
 from failmatrix import cli
@@ -42,18 +43,42 @@ def test_ingest_rejects_invalid_url_before_reading_credentials(monkeypatch) -> N
     assert "Expected an HTTPS github.com" in result.stderr
 
 
-def test_ingest_json_is_machine_readable(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "options",
+    [["--json"], ["--format", "json"], ["--json", "--format", "json"]],
+)
+def test_ingest_json_is_machine_readable(monkeypatch, options) -> None:
     def collect(self, target):
         return Evidence(target, notes=["No associated workflow runs."])
 
     monkeypatch.setattr(cli.GitHubClient, "collect", collect)
     result = runner.invoke(
         app,
-        ["ingest", "--anonymous", "--json", "https://github.com/org/repo/pull/12"],
+        ["ingest", "--anonymous", *options, "https://github.com/org/repo/pull/12"],
     )
     assert result.exit_code == 0
     assert json.loads(result.stdout)["target"]["number"] == 12
     assert json.loads(result.stdout)["notes"] == ["No associated workflow runs."]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [["--json", "--format", "markdown"], ["--format", "terminal", "--json"]],
+)
+def test_ingest_rejects_format_conflicts_before_io(monkeypatch, options) -> None:
+    def unexpected(*args, **kwargs):
+        raise AssertionError("conflicting formats must fail before any I/O")
+
+    monkeypatch.setattr(cli, "github_token", unexpected)
+    monkeypatch.setattr(cli.httpx, "Client", unexpected)
+    result = runner.invoke(
+        app, ["ingest", *options, "https://github.com/org/repo/pull/12"]
+    )
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "--json" in result.stderr
+    assert "--format" in result.stderr
 
 
 def test_ingest_classifies_downloaded_logs_without_classifying_missing_logs(
