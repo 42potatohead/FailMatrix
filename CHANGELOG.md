@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## 0.1.1 (2026-12-28)
 
 - Replace the checkout evidence regex with a linear parser for Git fetch options. Exact refspec and merge-parent verification are preserved.
 - Clarify the next step for possible flaky failures and document collecting a single workflow attempt.
