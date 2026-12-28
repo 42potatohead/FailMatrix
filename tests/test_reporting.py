@@ -12,7 +12,7 @@ URL = "https://github.com/org/repo/actions/runs/10"
 TOKEN = "example-opaque-token"
 
 
-def fixture(monkeypatch):
+def fixture(monkeypatch, *, flaky=False):
     def collect(self, target):
         metadata = {
             "id": 10,
@@ -50,6 +50,26 @@ def fixture(monkeypatch):
             "matching_baseline_failure",
             excerpt=f"Evidence contained {TOKEN}",
         )
+        if flaky:
+            rerun = Reference(
+                10,
+                2,
+                13,
+                42,
+                SHA,
+                "https://github.com/org/repo/actions/runs/10/job/13",
+                "passing_pr_rerun",
+            )
+            verdict = Verdict(
+                grouping.groups[0].group_id,
+                "possible flaky behavior",
+                ["Comparable attempts produced different outcomes."],
+                [],
+                [rerun],
+            )
+            return Attribution(
+                BASE, "main", [verdict], grouping.ungrouped_occurrence_count
+            )
         verdict = Verdict(
             grouping.groups[0].group_id,
             "observed pre-existing failure",
@@ -120,3 +140,18 @@ def test_invalid_format_does_not_echo_input():
     result = CliRunner().invoke(cli.app, ["ingest", "--format", TOKEN, URL])
     assert result.exit_code == 1
     assert TOKEN not in result.output
+
+
+def test_flaky_next_step_compares_attempts_and_logs(monkeypatch):
+    fixture(monkeypatch, flaky=True)
+    result = CliRunner().invoke(cli.app, ["ingest", "--format", "markdown", URL])
+    assert result.exit_code == 0
+    assert "Attribution: possible flaky behavior" in result.stdout
+    assert (
+        "[Job 11](https://github.com/org/repo/actions/runs/10/job/11)" in result.stdout
+    )
+    assert (
+        "[PR rerun](https://github.com/org/repo/actions/runs/10/job/13)"
+        in result.stdout
+    )
+    assert "Next step: Compare linked attempts and their logs." in result.stdout
