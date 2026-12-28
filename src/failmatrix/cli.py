@@ -51,7 +51,7 @@ def ingest(
         bool,
         typer.Option(
             "--json",
-            help="Write evidence, logs, groups and attribution as JSON.",
+            help="Alias for --format json. Cannot be used with other formats.",
         ),
     ] = False,
     anonymous: Annotated[
@@ -61,15 +61,22 @@ def ingest(
         ),
     ] = False,
     report_format: Annotated[
-        str,
-        typer.Option("--format", help="Report format: terminal, markdown, or json."),
-    ] = "terminal",
+        str | None,
+        typer.Option(
+            "--format", help="Report format: terminal (default), markdown, or json."
+        ),
+    ] = None,
 ) -> None:
     """Collect workflow metadata and failed job logs without changing GitHub."""
-    if report_format not in {"terminal", "markdown", "json"}:
+    if report_format is None:
+        report_format = "json" if json_output else "terminal"
+    elif report_format not in {"terminal", "markdown", "json"}:
         typer.echo(
             "Error: report format must be terminal, markdown, or json.", err=True
         )
+        raise typer.Exit(1)
+    elif json_output and report_format != "json":
+        typer.echo(f"Error: --json conflicts with --format {report_format}.", err=True)
         raise typer.Exit(1)
     redactor = Redactor()
     try:
@@ -86,7 +93,7 @@ def ingest(
         raise typer.Exit(1) from None
 
     report = build_report(evidence, grouping, classifications, attribution, redactor)
-    if json_output or report_format == "json":
+    if report_format == "json":
         typer.echo(json.dumps(report, ensure_ascii=True))
         return
     typer.echo(render_text(report, markdown=report_format == "markdown"))
