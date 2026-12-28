@@ -407,9 +407,12 @@ class GitHubClient:
 
     def merge_parents(self, repository: str, sha: str) -> tuple[str, ...]:
         payload = self._get(f"/repos/{repository}/commits/{sha}")
-        parents = [item.get("sha") for item in self._items(payload, "parents")]
-        if not all(isinstance(parent, str) for parent in parents):
-            raise GitHubError("GitHub returned invalid merge parents.")
+        parents = []
+        for item in self._items(payload, "parents"):
+            parent = item.get("sha")
+            if not isinstance(parent, str):
+                raise GitHubError("GitHub returned invalid merge parents.")
+            parents.append(parent)
         return tuple(parents)
 
     def baseline_attempts(self, repository: str, run: Run) -> list[Attempt]:
