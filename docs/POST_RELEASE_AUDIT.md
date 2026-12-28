@@ -44,5 +44,8 @@ across attempts. Follow-up issues [25](https://github.com/Mohit-25-tech/FailMatr
 [27](https://github.com/Mohit-25-tech/FailMatrix/issues/27),
 [28](https://github.com/Mohit-25-tech/FailMatrix/issues/28) and
 [29](https://github.com/Mohit-25-tech/FailMatrix/issues/29) contain the
-acceptance criteria. Peak report-construction memory already has an
+acceptance criteria. Issue 26 has since been resolved on `main` by merged
+[PR 30](https://github.com/Mohit-25-tech/FailMatrix/pull/30); the other
+follow-up issues remain open (after the published 0.1.1 wheel). Peak
+report-construction memory already has an
 [open issue](https://github.com/Mohit-25-tech/FailMatrix/issues/15).
