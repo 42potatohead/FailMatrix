@@ -571,19 +571,31 @@ class GitHubClient:
         raw, status = self._log(
             f"{path}/logs", limit, prefer_step=len(failed_steps) == 1
         )
-        if status != "use_failed_step":
-            return raw, status
-        try:
-            raw, status = self._log(
-                f"{path}/steps/{failed_steps[0]}/logs", limit, step=True
-            )
-        except GitHubError as error:
-            if error.status not in {400, 403, 404, 410}:
-                raise
-        else:
-            job.log_scope = "failed_step"
-            return raw, status
-        return self._log(f"{path}/logs", limit)
+        if status == "use_failed_step":
+            try:
+                raw, status = self._log(
+                    f"{path}/steps/{failed_steps[0]}/logs", limit, step=True
+                )
+            except GitHubError as error:
+                if error.status not in {400, 403, 404, 410}:
+                    raise
+            else:
+                job.log_scope = "failed_step"
+                return raw, status
+            return self._log(f"{path}/logs", limit)
+        if status == "truncated" and len(failed_steps) == 1:
+            try:
+                step_raw, step_status = self._log(
+                    f"{path}/steps/{failed_steps[0]}/logs", limit, step=True
+                )
+            except GitHubError as error:
+                if not error.partial and error.status not in {400, 403, 404, 410}:
+                    raise
+                return raw, status
+            if step_status in {"downloaded", "truncated"} and step_raw:
+                job.log_scope = "failed_step"
+                return step_raw, step_status
+        return raw, status
 
     def collect(self, target: Target) -> Evidence:
         try:
