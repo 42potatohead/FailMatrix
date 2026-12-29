@@ -327,10 +327,11 @@ def classify_log(
             strength = (
                 4 if summary[2] and (not exception or exception["message"]) else 2
             )
-        if test_id and (
-            (exception and exception["message"]) or message.startswith("assert ")
-        ):
+        if test_id and exception and exception["message"]:
             strength = 5
+        elif test_id and message.startswith("assert "):
+            # Pytest can print source assertions as context for another error.
+            strength = 2
         elif exception and not exception["message"]:
             strength = 2
         if test and not exception:
