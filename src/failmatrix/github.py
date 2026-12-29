@@ -150,7 +150,9 @@ def _is_log_storage(url: httpx.URL) -> bool:
     )
 
 
-def _check_status(response: httpx.Response, *, log: bool) -> None:
+def _check_status(
+    response: httpx.Response, *, log: bool, authenticated: bool = True
+) -> None:
     status = response.status_code
     if status in {403, 429} and (
         status == 429
@@ -167,8 +169,14 @@ def _check_status(response: httpx.Response, *, log: bool) -> None:
     if log and status in {404, 410}:
         raise GitHubError("Job logs are unavailable or expired.", status=status)
     if status == 401:
+        if authenticated:
+            raise GitHubError(
+                "GitHub rejected authentication. Check your token.", status=status
+            )
         raise GitHubError(
-            "GitHub rejected authentication. Check your token.", status=status
+            "GitHub requires authentication for this request. "
+            "Provide GH_TOKEN or sign in with gh auth login.",
+            status=status,
         )
     if status in {403, 404}:
         raise GitHubError(
@@ -290,7 +298,11 @@ class GitHubClient:
                         url = self._linked_url(url, response.headers["location"])
                         continue
                     try:
-                        _check_status(response, log=log)
+                        _check_status(
+                            response,
+                            log=log,
+                            authenticated="Authorization" in headers,
+                        )
                     except GitHubError as error:
                         if error.rate_limited and use_api:
                             self._limits.rate_limit_message = str(error)
