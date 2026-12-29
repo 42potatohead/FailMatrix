@@ -182,6 +182,28 @@ def test_json_formats_preserve_schema_and_redact_all_nested_evidence(monkeypatch
     assert report["runs"][0]["attempts"][0]["jobs"][0]["classification"]["fingerprint"]
 
 
+@pytest.mark.parametrize("markdown", [False, True])
+def test_failed_step_scope_is_local_to_the_job(monkeypatch, markdown):
+    fixture(monkeypatch)
+    result = CliRunner().invoke(cli.app, ["ingest", "--json", URL])
+    assert result.exit_code == 0
+    report = json.loads(result.stdout)
+    job = report["runs"][0]["attempts"][0]["jobs"][0]
+    assert job["log_scope"] == "job"
+    full = render_text(report, markdown=markdown)
+    assert "(downloaded)" in full
+    assert "failed step only" not in full
+
+    job["log_scope"] = "failed_step"
+    original = deepcopy(report)
+    text = render_text(report, markdown=markdown)
+    line = next(line for line in text.splitlines() if "Job 11" in line)
+    assert "(downloaded, failed step only)" in line
+    assert f"{URL}/job/11" in line
+    assert text.count("failed step only") == 1
+    assert report == original
+
+
 def test_invalid_format_does_not_echo_input():
     result = CliRunner().invoke(cli.app, ["ingest", "--format", TOKEN, URL])
     assert result.exit_code == 1
