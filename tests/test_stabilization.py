@@ -159,6 +159,52 @@ def test_large_job_uses_one_failed_step_without_reading_oversized_body(monkeypat
     assert grouping.revision is None and grouping.unique_failure_count == 1
 
 
+def test_chunked_overflow_job_log_falls_back_to_failed_step(monkeypatch):
+    monkeypatch.setattr("failmatrix.github.MAX_LOG_BYTES", 80)
+
+    class ChunkedOverflow(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"setup output line 1\n" * 4
+            yield b"more setup output\n"
+
+    def route(request):
+        path = request.url.path
+        if path.endswith("/runs/10"):
+            return httpx.Response(200, json=run_metadata())
+        if path.endswith("/attempts/1/jobs"):
+            return httpx.Response(
+                200,
+                json={
+                    "jobs": [
+                        {
+                            "id": 100,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "steps": [
+                                {"number": 2, "name": "Tests", "conclusion": "failure"}
+                            ],
+                        }
+                    ]
+                },
+            )
+        if path.endswith("/steps/2/logs"):
+            assert request.headers["x-github-api-version"] == "2026-03-10"
+            return httpx.Response(
+                200, text="FAILED test_file.py::test_item - AssertionError: bad\n"
+            )
+        assert path.endswith("/jobs/100/logs")
+        return httpx.Response(200, stream=ChunkedOverflow())
+
+    with httpx.Client(transport=httpx.MockTransport(route)) as http:
+        result = GitHubClient(http).collect(TARGET)
+    job = result.runs[0].attempts[0].jobs[0]
+    assert job.log_scope == "failed_step"
+    assert job.log_status == "downloaded"
+    grouping, classifications = group_failures(result)
+    assert classifications[(10, 1, 100)].failed_step == "Tests"
+    assert grouping.revision is None and grouping.unique_failure_count == 1
+
+
 def test_action_required_attempt_without_jobs_is_not_reported_as_a_pass():
     def route(request):
         if request.url.path.endswith("/runs/10"):

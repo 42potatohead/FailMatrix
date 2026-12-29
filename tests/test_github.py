@@ -270,6 +270,305 @@ def test_rejects_untrusted_metadata_redirects(location):
     assert location not in str(error.value)
 
 
+def test_chunked_overflow_tries_failed_step_fallback_with_credential_isolation(
+    monkeypatch,
+):
+    monkeypatch.setattr(github, "MAX_LOG_BYTES", 20)
+    requested: list[str] = []
+
+    class OverflowStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"whole job line\n12345"
+            yield b"overflow\n"
+            pytest.fail("whole-job stream must stop reading after confirming overflow")
+
+    def handler(request):
+        requested.append(request.url.path)
+        if request.url.host == "log.blob.core.windows.net":
+            assert "authorization" not in request.headers
+            assert "cookie" not in request.headers
+            if "step-log" in request.url.path:
+                return httpx.Response(200, text="step ok\npartial-tail")
+            return httpx.Response(200, stream=OverflowStream())
+        assert request.headers["authorization"] == "Bearer local-token"
+        if request.url.path.endswith("/runs/10"):
+            return response(run())
+        if request.url.path.endswith("/attempts/1/jobs"):
+            return response(
+                {
+                    "jobs": [
+                        {
+                            **job(),
+                            "steps": [
+                                {"number": 2, "name": "Tests", "conclusion": "failure"}
+                            ],
+                        }
+                    ]
+                }
+            )
+        if request.url.path.endswith("/jobs/20/logs"):
+            return httpx.Response(
+                302,
+                headers={"Location": "https://log.blob.core.windows.net/job-log"},
+            )
+        assert request.url.path.endswith("/jobs/20/steps/2/logs")
+        assert request.headers["x-github-api-version"] == "2026-03-10"
+        return httpx.Response(
+            302,
+            headers={"Location": "https://log.blob.core.windows.net/step-log"},
+        )
+
+    item = collect(handler, token="local-token").runs[0].attempts[0].jobs[0]
+    assert item.log_scope == "failed_step"
+    assert item.log_status == "downloaded"
+    assert item.log == "step ok\npartial-tail"
+    assert requested.count("/repos/org/repo/actions/jobs/20/logs") == 1
+    assert requested.count("/repos/org/repo/actions/jobs/20/steps/2/logs") == 1
+
+
+@pytest.mark.parametrize("step_code", [404, 405, 422, 503])
+def test_chunked_overflow_retains_capped_job_log_when_step_unavailable(
+    monkeypatch, step_code
+):
+    monkeypatch.setattr(github, "MAX_LOG_BYTES", 20)
+    monkeypatch.setattr(github.time, "sleep", lambda _: None)
+    requested: list[str] = []
+
+    class OverflowStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"complete line\npartia"
+            yield b"l tail\n"
+
+    def handler(request):
+        requested.append(request.url.path)
+        if request.url.path.endswith("/runs/10"):
+            return response(run())
+        if request.url.path.endswith("/attempts/1/jobs"):
+            return response(
+                {
+                    "jobs": [
+                        {
+                            **job(),
+                            "steps": [
+                                {"number": 2, "name": "Tests", "conclusion": "failure"}
+                            ],
+                        }
+                    ]
+                }
+            )
+        if request.url.path.endswith("/jobs/20/logs"):
+            return httpx.Response(200, stream=OverflowStream())
+        assert request.url.path.endswith("/jobs/20/steps/2/logs")
+        return httpx.Response(step_code)
+
+    evidence = collect(handler, token="local-token")
+    item = evidence.runs[0].attempts[0].jobs[0]
+    assert item.log_scope == "job"
+    assert item.log_status == "truncated"
+    assert item.log == "complete line\n"
+    assert requested.count("/repos/org/repo/actions/jobs/20/logs") == 1
+    if step_code == 503:
+        assert any(
+            "failed-step log" in note and "503" in note for note in evidence.notes
+        )
+    else:
+        assert evidence.notes == []
+
+
+def test_chunked_overflow_counts_both_job_and_step_downloads_toward_total_budget(
+    monkeypatch,
+):
+    monkeypatch.setattr(github, "MAX_LOG_BYTES", 20)
+    monkeypatch.setattr(github, "MAX_TOTAL_LOG_BYTES", 32)
+    requested: list[str] = []
+
+    class OverflowStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"whole job line\n12345"
+            yield b"overflow\n"
+
+    class StepOverflowStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"step line\n1234567890"
+
+    def handler(request):
+        requested.append(request.url.path)
+        if request.url.path.endswith("/runs/10"):
+            return response(run())
+        if request.url.path.endswith("/attempts/1/jobs"):
+            return response(
+                {
+                    "jobs": [
+                        {
+                            **job(20),
+                            "steps": [
+                                {"number": 2, "name": "Tests", "conclusion": "failure"}
+                            ],
+                        },
+                        {
+                            **job(21),
+                            "steps": [
+                                {"number": 1, "name": "Lint", "conclusion": "failure"}
+                            ],
+                        },
+                    ]
+                }
+            )
+        if request.url.path.endswith("/jobs/20/logs"):
+            return httpx.Response(200, stream=OverflowStream())
+        if request.url.path.endswith("/jobs/20/steps/2/logs"):
+            return httpx.Response(200, stream=StepOverflowStream())
+        pytest.fail(f"unexpected request to {request.url.path}")
+
+    jobs = collect(handler, token="local-token").runs[0].attempts[0].jobs
+    # Job 20 read 20 bytes from whole-job log + 12 bytes (remaining total budget)
+    # from step log, exhausting the 32-byte total cap before job 21.
+    assert jobs[0].log_scope == "failed_step"
+    assert jobs[0].log_status == "truncated"
+    assert jobs[0].log == "step line\n"
+    assert jobs[1].log_status == "budget_exhausted"
+    assert requested.count("/repos/org/repo/actions/jobs/21/logs") == 0
+
+
+@pytest.mark.parametrize("step_body", [b"", b"a" * 25])
+def test_chunked_overflow_keeps_job_log_when_step_log_empty_or_incomplete(
+    monkeypatch, step_body
+):
+    monkeypatch.setattr(github, "MAX_LOG_BYTES", 20)
+
+    class OverflowStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"complete line\npartia"
+            yield b"l tail\n"
+
+    class StepStream(httpx.SyncByteStream):
+        def __iter__(self):
+            if step_body:
+                yield step_body
+
+    def handler(request):
+        if request.url.path.endswith("/runs/10"):
+            return response(run())
+        if request.url.path.endswith("/attempts/1/jobs"):
+            return response(
+                {
+                    "jobs": [
+                        {
+                            **job(),
+                            "steps": [
+                                {"number": 2, "name": "Tests", "conclusion": "failure"}
+                            ],
+                        }
+                    ]
+                }
+            )
+        if request.url.path.endswith("/jobs/20/logs"):
+            return httpx.Response(200, stream=OverflowStream())
+        assert request.url.path.endswith("/jobs/20/steps/2/logs")
+        return httpx.Response(200, stream=StepStream())
+
+    item = collect(handler, token="local-token").runs[0].attempts[0].jobs[0]
+    assert item.log_scope == "job"
+    assert item.log_status == "truncated"
+    assert item.log == "complete line\n"
+
+
+@pytest.mark.parametrize("failure_kind", ["rate_limit", "request_budget", "timeout"])
+def test_chunked_overflow_records_note_when_step_fallback_hits_limit_or_timeout(
+    monkeypatch, failure_kind
+):
+    monkeypatch.setattr(github, "MAX_LOG_BYTES", 20)
+    monkeypatch.setattr(github.time, "sleep", lambda _: None)
+
+    class OverflowStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"complete line\npartia"
+            yield b"l tail\n"
+
+    def handler(request):
+        if request.url.path.endswith("/runs/10"):
+            return response(run())
+        if request.url.path.endswith("/attempts/1/jobs"):
+            return response(
+                {
+                    "jobs": [
+                        {
+                            **job(),
+                            "steps": [
+                                {"number": 2, "name": "Tests", "conclusion": "failure"}
+                            ],
+                        }
+                    ]
+                }
+            )
+        if request.url.path.endswith("/jobs/20/logs"):
+            return httpx.Response(200, stream=OverflowStream())
+        assert request.url.path.endswith("/jobs/20/steps/2/logs")
+        if failure_kind == "rate_limit":
+            return httpx.Response(429, headers={"Retry-After": "12"})
+        if failure_kind == "timeout":
+            raise httpx.ReadTimeout("timed out")
+        pytest.fail("request budget should stop before contacting step endpoint")
+
+    budget = 3 if failure_kind == "request_budget" else 300
+    client = github.GitHubClient(
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        token="local-token",
+        request_budget=budget,
+    )
+    evidence = client.collect(github.Target("org/repo", "run", 10))
+    item = evidence.runs[0].attempts[0].jobs[0]
+    assert item.log_scope == "job"
+    assert item.log_status == "truncated"
+    assert item.log == "complete line\n"
+    assert len(evidence.notes) == 1
+    note = evidence.notes[0]
+    assert "Job 20 failed-step log:" in note
+    if failure_kind == "rate_limit":
+        assert "rate limit" in note.lower()
+    elif failure_kind == "request_budget":
+        assert "request budget" in note.lower()
+    else:
+        assert "could not be reached" in note.lower()
+
+
+def test_chunked_exact_limit_eof_skips_step_fallback(monkeypatch):
+    monkeypatch.setattr(github, "MAX_LOG_BYTES", 10)
+    requested: list[str] = []
+
+    class ExactStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"12345"
+            yield b"67890"
+
+    def handler(request):
+        requested.append(request.url.path)
+        if request.url.path.endswith("/runs/10"):
+            return response(run())
+        if request.url.path.endswith("/attempts/1/jobs"):
+            return response(
+                {
+                    "jobs": [
+                        {
+                            **job(),
+                            "steps": [
+                                {"number": 2, "name": "Tests", "conclusion": "failure"}
+                            ],
+                        }
+                    ]
+                }
+            )
+        if request.url.path.endswith("/jobs/20/logs"):
+            return httpx.Response(200, stream=ExactStream())
+        pytest.fail(f"unexpected request to {request.url.path}")
+
+    item = collect(handler, token="local-token").runs[0].attempts[0].jobs[0]
+    assert item.log_scope == "job"
+    assert item.log_status == "downloaded"
+    assert item.log == "1234567890"
+    assert requested.count("/repos/org/repo/actions/jobs/20/logs") == 1
+
+
 def test_ignores_auth_on_every_hop_after_leaving_api():
     def handler(request):
         if request.url.host != "api.github.com":
