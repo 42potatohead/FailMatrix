@@ -7,6 +7,20 @@ from failmatrix.classification import classify_log
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+def test_pytest_exception_outranks_displayed_source_assertion():
+    log = (FIXTURES / "pytest_source_context_failure.log").read_text(encoding="utf-8")
+    result = classify_log(log, "downloaded")
+    without_source = classify_log(
+        log.replace("        assert cached_zone_data\n", ""), "downloaded"
+    )
+    assert result.category == "test"
+    assert result.primary_test_id == "test_download_timezone_data"
+    assert (
+        result.message == "urllib.error.HTTPError: HTTP Error 503: Backend unavailable"
+    )
+    assert result.fingerprint == without_source.fingerprint
+
+
 def test_prefers_evidence_from_the_matching_runner_step():
     log = (
         "##[group]Run pytest\n"

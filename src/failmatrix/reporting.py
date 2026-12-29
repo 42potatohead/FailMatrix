@@ -8,7 +8,7 @@ from typing import Any
 
 from failmatrix.attribution import Attribution
 from failmatrix.classification import Classification
-from failmatrix.github import FAILED, Evidence
+from failmatrix.github import FAILED, NON_PASSING_WORKFLOW, Evidence
 from failmatrix.grouping import Grouping, JobKey
 from failmatrix.security import Redactor, github_source_url
 
@@ -63,16 +63,20 @@ def build_report(
     attempts = failed_attempts = 0
     jobs = failed_runs_without_checks = 0
     workflow_failures = []
+    action_required = False
     for run in payload["runs"]:
         latest = run["metadata"].get("run_attempt", 1)
         latest_has_failed_check = False
+        action_required |= run["metadata"].get("conclusion") == "action_required"
         attempts += len(run["attempts"])
         for attempt in run["attempts"]:
             jobs += len(attempt["jobs"])
             outcome = attempt["metadata"].get("conclusion")
+            action_required |= outcome == "action_required"
             if outcome in FAILED:
                 failed_attempts += 1
-            if not attempt["jobs"] and outcome in FAILED:
+            # Keep blocked attempts visible in the existing JSON detail list.
+            if not attempt["jobs"] and outcome in NON_PASSING_WORKFLOW:
                 run_id = run["metadata"]["id"]
                 number = attempt["number"]
                 root = f"https://github.com/{evidence.target.repository}/actions/runs"
@@ -120,13 +124,14 @@ def build_report(
         or not evidence.runs
         or not jobs
         or bool(failed_runs_without_checks)
+        or action_required
         or any(run.metadata.get("status") != "completed" for run in evidence.runs)
         or any(status != "downloaded" for status in log_counts)
         or bool(grouping.ungrouped)
         or any(item["verdict"] == "inconclusive" for item in verdicts)
     )
     next_steps = []
-    if any(item["conclusion"] == "action_required" for item in workflow_failures):
+    if action_required:
         next_steps.append(
             "Open the affected Actions runs to check for approval or policy blocks."
         )

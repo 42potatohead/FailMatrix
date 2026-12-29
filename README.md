@@ -9,11 +9,12 @@ evidence, and whether comparable base-branch checks help explain the result.
 It runs locally, uses read-only GitHub access, and keeps links to the original
 runs, attempts, and jobs.
 
-**Published release:** [v0.1.1 on PyPI](https://pypi.org/project/failmatrix/0.1.1/).
-**Development:** `main` includes unreleased changes ahead of v0.1.2, including
-separate counts for failed jobs, failed attempts, and latest run outcomes, plus
-failed-step log labels in text reports. The output excerpts below come from
-`main`. See the [changelog](CHANGELOG.md) for release history.
+**Published release:** [v0.1.2 on PyPI](https://pypi.org/project/failmatrix/0.1.2/)
+(2026-12-29). Includes separate counts for failed jobs, failed attempts, and
+latest run outcomes, `failed step only` log labels, conflicting format
+rejection, chunked-log EOF and step-fallback fixes, reusable workflow
+verification, diagnostic accuracy and memory improvements. See the
+[changelog](CHANGELOG.md) for release history.
 
 ## Quick start
 
@@ -23,7 +24,7 @@ Use Python 3.11+ and [uv](https://docs.astral.sh/uv/). Sign in with
 Use `--anonymous` to bypass local credentials for public metadata.
 
 ```sh
-uv tool install failmatrix==0.1.1
+uv tool install failmatrix==0.1.2
 failmatrix --version
 failmatrix ingest https://github.com/Mohit-25-tech/FailMatrix/pull/23
 failmatrix ingest --format markdown https://github.com/pallets/click/actions/runs/48371594464 > report.md
