@@ -169,15 +169,20 @@ def _normalize(message: str) -> str:
     return " ".join(message.split())
 
 
+def failure_frame(trace: tuple[str, ...]) -> str:
+    """Python lists the innermost frame last, JavaScript lists it first."""
+    if not trace:
+        return ""
+    # Pytest frames are normalized to File lines without a traceback header.
+    if trace[0].startswith(("Traceback", 'File "')):
+        return trace[-1]
+    return trace[0]
+
+
 def _fingerprint(finding: _Finding, test_id: str | None) -> str:
     message = _normalize(finding.message)
     site = ""
-    if finding.trace:
-        frame = (
-            finding.trace[-1]
-            if finding.trace[0].startswith("Traceback")
-            else finding.trace[0]
-        )
+    if frame := failure_frame(finding.trace):
         site = _RUNNER_PATH.sub("", frame.strip()).replace("\\", "/")
         site = re.sub(r'(?<=File ")[^"]*?/(?:site|dist)-packages/', "", site)
         site = re.sub(r", line \d+|(?<=\w):\d+:\d+(?=\)|$)", "", site)

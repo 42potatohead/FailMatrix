@@ -1,6 +1,8 @@
 from dataclasses import asdict
 from pathlib import Path
 
+import pytest
+
 from failmatrix.github import Attempt, Evidence, Job, Run, Target
 from failmatrix.grouping import group_failures
 
@@ -82,6 +84,47 @@ def test_duplicates_preserve_workflow_attempt_job_and_excerpt_across_a_matrix():
     assert windows_job.job_url == f"{ROOT}/101/job/4"
     assert windows_job.evidence_excerpt == "AssertionError: expected 200, got 503"
     assert asdict(report) == asdict(group_failures(evidence(linux, other))[0])
+
+
+@pytest.mark.parametrize("node_id", [None, "tests/test_helper.py::test_helper"])
+def test_pytest_callers_group_by_the_failing_frame(node_id):
+    log = (
+        "tests/test_a.py:10: in test_helper\n"
+        "src/mod.py:42: in helper\n"
+        "E   AssertionError: expected 2\n"
+    )
+    if node_id:
+        log += f"FAILED {node_id}\n"
+    other = log.replace("test_a.py", "test_b.py")
+    run = workflow(100, [failed_job(1, log), failed_job(2, other)])
+    report, _ = group_failures(evidence(run))
+    (group,) = report.groups
+    assert group.occurrence_count == 2
+    assert all(item.test_id == node_id for item in group.occurrences)
+
+
+def test_internal_and_vendored_frames_do_not_support_grouping():
+    logs = [
+        "pkg/site-packages/mod.py:42: in helper\nE   AssertionError: expected 2",
+        '  File "<frozen importlib>", line 42\nAssertionError: expected 2',
+        "Error: Cannot find module 'x'\n    at load (node:internal/load.js:1:2)",
+    ]
+    run = workflow(100, [failed_job(i, log) for i, log in enumerate(logs, 1)])
+    report, _ = group_failures(evidence(run))
+    assert [item.reason for item in report.ungrouped] == ["insufficient_evidence"] * 3
+
+
+def test_javascript_callers_group_by_the_first_frame():
+    log = (
+        "Error: Cannot find module 'x'\n"
+        "    at load (src/load.js:1:2)\n"
+        "    at run (src/index.js:3:4)"
+    )
+    other = log.replace("index.js", "main.js")
+    run = workflow(100, [failed_job(1, log), failed_job(2, other)])
+    report, _ = group_failures(evidence(run))
+    (group,) = report.groups
+    assert group.occurrence_count == 2
 
 
 def test_distinct_errors_and_test_ids_do_not_share_a_group():

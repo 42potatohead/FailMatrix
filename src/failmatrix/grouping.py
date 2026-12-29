@@ -5,7 +5,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from failmatrix.classification import Classification, classify_log
+from failmatrix.classification import Classification, classify_log, failure_frame
 from failmatrix.github import FAILED, Evidence, Job
 from failmatrix.security import REDACTED
 
@@ -112,14 +112,8 @@ def _supported(classification: Classification) -> bool:
     if _SOURCE_DIAGNOSTIC.match(message):
         return True
 
-    trace = classification.stack_trace
-    if not trace:
-        return False
-    location = (
-        _PYTHON_FILE.search(trace[-1])
-        if trace[0].startswith("Traceback")
-        else _JS_FILE.search(trace[0])
-    )
+    frame = failure_frame(classification.stack_trace)
+    location = _PYTHON_FILE.match(frame) or _JS_FILE.search(frame)
     if location is None:
         return False
     path = location[1].replace("\\", "/").casefold()
