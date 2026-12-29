@@ -1,27 +1,16 @@
 # FailMatrix release procedure
 
-Version **0.1.1** is currently published on PyPI (released 2026-12-28). See the
-[v0.1.1 release](https://github.com/Mohit-25-tech/FailMatrix/releases/tag/v0.1.1)
-and the [post-release audit](POST_RELEASE_AUDIT.md).
+Version **0.1.2** was released on PyPI on 2026-12-29. Its wheel was
+independently installed from PyPI with a cold cache and exercised outside the
+checkout. See the
+[v0.1.2 release](https://github.com/Mohit-25-tech/FailMatrix/releases/tag/v0.1.2),
+[PyPI listing](https://pypi.org/project/failmatrix/0.1.2/), and the previous
+[v0.1.1 post-release audit](POST_RELEASE_AUDIT.md).
 
-Version **0.1.2** is prepared on `release/v0.1.2` with version guards updated
-in `.github/workflows/publish-pypi.yml` (`Publish v0.1.2 to PyPI`,
-`publish-pypi-v0.1.2`, and `refs/tags/v0.1.2`). Before tagging and publishing:
-
-1. Merge the reviewed `release/v0.1.2` PR into `main` after all required checks
-   pass.
-2. Manually authorize the exact `v0.1.2` tag in GitHub **Settings →
-   Environments → `pypi` → Deployment branches and tags** (currently only tags
-   `v0.1.0` and `v0.1.1` are allowed).
-3. Optionally expand the **Protect Release Tags** ruleset (`30628967`) to also
-   cover `refs/tags/v0.1.2` (and `refs/tags/v0.1.1`); currently that ruleset
-   only includes `refs/tags/v0.1.0`.
-4. After maintainer approval, tag the merged `main` commit as `v0.1.2`, push
-   the tag, and manually dispatch `publish-pypi.yml` at `refs/tags/v0.1.2`.
-   The build verifies `main` ancestry, package version, and both distributions
-   before environment approval and OIDC publication.
-5. Verify `failmatrix==0.1.2` from PyPI in a fresh environment, then update
-   `CHANGELOG.md` and `README.md` with the published release date and link.
+The `pypi` environment currently authorizes exact tags `v0.1.0`, `v0.1.1`, and
+`v0.1.2`. Note that the **Protect Release Tags** ruleset (`30628967`)
+currently only covers `refs/tags/v0.1.0`; expand it to cover `refs/tags/v0.1.1`
+and `refs/tags/v0.1.2` as well if desired.
 
 For a future patch, update the version, lockfile, and changelog together with
 the hard-coded version references in `.github/workflows/publish-pypi.yml`: the
