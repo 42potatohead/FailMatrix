@@ -189,6 +189,14 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
     """Render human-readable terminal or safely escaped Markdown output."""
     summary = report["summary"]
 
+    step_only_jobs = {
+        (run["metadata"]["id"], attempt["number"], job["metadata"]["id"])
+        for run in report.get("runs", [])
+        for attempt in run["attempts"]
+        for job in attempt["jobs"]
+        if job.get("log_scope") == "failed_step"
+    }
+
     def inline(value: object) -> str:
         return _inline(value, markdown=markdown)
 
@@ -227,6 +235,8 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
         label = f"Workflow run {item['run_id']} attempt {item['attempt']}"
         conclusion = inline(item["conclusion"].replace("_", " "))
         lines.append(f"- {source(label, item['url'])}: {conclusion}. No jobs listed.")
+    if summary["workflow_failures_without_jobs"] and summary["log_status_counts"]:
+        lines.append("")
     for status, count in summary["log_status_counts"].items():
         lines.append(f"Logs {inline(status.replace('_', ' '))}: {count}")
 
@@ -255,7 +265,9 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
             lines.extend([f"Attribution: {inline(verdict['verdict'])}", ""])
             lines.extend(f"- {inline(reason)}" for reason in verdict["reasons"])
         for job in group["occurrences"]:
-            lines.append(_occurrence_text(job, inline, source, markdown=markdown))
+            lines.append(
+                _occurrence_text(job, inline, source, step_only_jobs, markdown=markdown)
+            )
         if verdict:
             for label, refs in (
                 ("Baseline", verdict["baselines"]),
@@ -276,7 +288,7 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
         )
         for item in grouping["ungrouped"]:
             line = _occurrence_text(
-                item["occurrence"], inline, source, markdown=markdown
+                item["occurrence"], inline, source, step_only_jobs, markdown=markdown
             )
             advice = _CATEGORY_STEPS.get(item["occurrence"]["category"])
             lines.append(
@@ -287,14 +299,21 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
     if notes and markdown:
         lines.extend(["", "## Collection notes", ""])
         lines.extend(f"- {inline(note)}" for note in notes)
-    for step in summary["recommended_next_steps"]:
+    steps = summary["recommended_next_steps"]
+    if steps and lines[-1].startswith("- "):
+        lines.append("")
+    for step in steps:
         lines.append(f"Next step: {inline(step)}")
     return "\n".join(lines)
 
 
-def _occurrence_text(job, inline, source, *, markdown: bool) -> str:
+def _occurrence_text(
+    job, inline, source, step_only_jobs: set[JobKey], *, markdown: bool
+) -> str:
     category = inline(job["category"] or "insufficient evidence")
     status = inline(job["evidence_status"])
+    if (job["run_id"], job["attempt"], job["job_id"]) in step_only_jobs:
+        status += ", failed step only"
     label = f"Job {job['job_id']}"
     heading = source(label, job["job_url"]) if markdown else label
     line = f"- {heading}: {category} ({status})"
