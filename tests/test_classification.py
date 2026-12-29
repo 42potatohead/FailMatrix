@@ -7,6 +7,45 @@ from failmatrix.classification import classify_log
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+def test_prefers_evidence_from_the_matching_runner_step():
+    log = (
+        "##[group]Run pytest\n"
+        "##[endgroup]\n"
+        "FAILED tests/test_cli.py::test_arg - AssertionError: bad\n"
+        "##[group]Run Build\n"
+        "##[endgroup]\n"
+        "fatal error: compiler failed\n"
+    )
+
+    result = classify_log(log, "downloaded", "Build")
+
+    assert result.category == "build"
+    assert result.message == "fatal error: compiler failed"
+    assert result.failed_step == "Build"
+    assert result.primary_test_id is None
+    assert (
+        result.fingerprint
+        == classify_log("fatal error: compiler failed", "downloaded").fingerprint
+    )
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "",
+        "##[group]Run pytest\n##[endgroup]\n",
+        "::group::Run Build\n::endgroup::\n",
+        "##[group]Run pytest\n##[group]Run Build\n##[endgroup]\n##[endgroup]\n",
+    ],
+)
+def test_unverified_step_boundaries_do_not_label_evidence(prefix):
+    log = "FAILED tests/test_cli.py::test_arg - AssertionError: bad\n"
+    result = classify_log(prefix + log, "downloaded", "Build")
+    assert result.message == "AssertionError: bad"
+    assert result.failed_step is None
+    assert result.fingerprint == classify_log(log, "downloaded").fingerprint
+
+
 def test_extracts_test_context_and_python_trace():
     log = (FIXTURES / "pytest_failure.log").read_text(encoding="utf-8")
     result = classify_log(log, "downloaded")
@@ -128,6 +167,84 @@ def test_extracts_go_and_unittest_cases():
     assert classify_log(go.splitlines()[0], "downloaded").category == "test"
     assert classify_log(unittest, "downloaded").test_ids == (
         "test_create (tests.test_items.ItemTests)",
+    )
+
+
+def test_diagnostic_fingerprints_normalize_path_separators_and_line_offsets():
+    windows = classify_log(
+        r"pkg\module.py:9: error: Incompatible types [assignment]", "downloaded"
+    )
+    linux = classify_log(
+        "pkg/module.py:19: error: Incompatible types [assignment]", "downloaded"
+    )
+    dot_relative = classify_log(
+        "./pkg/module.py:42:3: error: Incompatible types [assignment]", "downloaded"
+    )
+    runner_win = classify_log(
+        r"D:\a\org\repo\pkg\module.py:5: error: Incompatible types [assignment]",
+        "downloaded",
+    )
+    assert windows.category == "typecheck"
+    assert windows.message == r"pkg\module.py:9: error: Incompatible types [assignment]"
+    assert linux.message == "pkg/module.py:19: error: Incompatible types [assignment]"
+    assert windows.fingerprint == linux.fingerprint == dot_relative.fingerprint
+    assert runner_win.fingerprint == linux.fingerprint
+
+    ts_win = classify_log(
+        r"src\main.ts(12,4): error TS2322: Type 'string' is not assignable",
+        "downloaded",
+    )
+    ts_linux = classify_log(
+        "src/main.ts(28,10): error TS2322: Type 'string' is not assignable",
+        "downloaded",
+    )
+    assert ts_win.category == "typecheck"
+    assert ts_win.fingerprint == ts_linux.fingerprint
+    assert (
+        ts_win.message
+        == r"src\main.ts(12,4): error TS2322: Type 'string' is not assignable"
+    )
+
+    win_drive_paren = classify_log(
+        r"C:\repo\src\main.ts(12,4): error TS2322: Type 'string' is not assignable",
+        "downloaded",
+    )
+    win_drive_colon = classify_log(
+        "C:/repo/src/main.ts:28:10: error TS2322: Type 'string' is not assignable",
+        "downloaded",
+    )
+    assert win_drive_paren.category == "typecheck"
+    assert win_drive_paren.fingerprint == win_drive_colon.fingerprint
+    assert (
+        win_drive_paren.message
+        == r"C:\repo\src\main.ts(12,4): error TS2322: Type 'string' is not assignable"
+    )
+
+    call_a = classify_log("test_api.Client(7) returned HTTP 403", "downloaded")
+    call_b = classify_log("test_api.Client(8) returned HTTP 403", "downloaded")
+    assert call_a.category == "permission" and call_b.category == "permission"
+    assert call_a.fingerprint is not None and call_b.fingerprint is not None
+    assert call_a.fingerprint != call_b.fingerprint
+
+    distinct_file = classify_log(
+        "pkg/other.py:19: error: Incompatible types [assignment]", "downloaded"
+    )
+    distinct_code = classify_log(
+        "pkg/module.py:19: error: Incompatible types [arg-type]", "downloaded"
+    )
+    distinct_msg = classify_log(
+        "pkg/module.py:19: error: Different mismatch [assignment]", "downloaded"
+    )
+    assert (
+        len(
+            {
+                linux.fingerprint,
+                distinct_file.fingerprint,
+                distinct_code.fingerprint,
+                distinct_msg.fingerprint,
+            }
+        )
+        == 4
     )
 
 

@@ -25,6 +25,28 @@ _CATEGORY_STEPS = {
     "performance": "Repeat the benchmark on the same runner and check the threshold.",
     "test": "Open the failed test and source frame to reproduce the assertion locally.",
 }
+_TEST_LOG_STEP = (
+    "Inspect the failed test output in the linked job log to determine "
+    "why it failed or aborted."
+)
+
+
+def _has_assertion_or_trace(
+    group: Any, classifications: dict[JobKey, Classification]
+) -> bool:
+    for occurrence in group.occurrences:
+        result = classifications.get(
+            (occurrence.run_id, occurrence.attempt, occurrence.job_id)
+        )
+        if result is not None and (
+            result.stack_trace
+            or "AssertionError" in (result.exception_type or "")
+            or "AssertionError" in (result.message or "")
+        ):
+            return True
+        if "AssertionError" in (occurrence.evidence_excerpt or ""):
+            return True
+    return False
 
 
 def build_report(
@@ -73,14 +95,22 @@ def build_report(
         if run["metadata"].get("conclusion") in FAILED and not latest_has_failed_check:
             failed_runs_without_checks += 1
     verdicts = payload["attribution"]["verdicts"]
-    group_categories = {group.group_id: group.category for group in grouping.groups}
+    groups_by_id = {group.group_id: group for group in grouping.groups}
     for verdict in verdicts:
         verdict["recommended_next_step"] = _NEXT_STEPS[verdict["verdict"]]
         if verdict["verdict"] == "inconclusive" and attribution.base_sha is None:
             verdict["recommended_next_step"] = (
                 "Use the PR URL, if known, to find comparable base-revision results."
             )
-        advice = _CATEGORY_STEPS.get(group_categories.get(verdict["group_id"], ""))
+        group = groups_by_id.get(verdict["group_id"])
+        category = group.category if group is not None else ""
+        advice = _CATEGORY_STEPS.get(category)
+        if (
+            category == "test"
+            and group is not None
+            and not _has_assertion_or_trace(group, classifications)
+        ):
+            advice = _TEST_LOG_STEP
         if advice and verdict["verdict"] in {"inconclusive", "suspected PR regression"}:
             verdict["recommended_next_step"] += " " + advice
 
@@ -139,7 +169,9 @@ def build_report(
         else "complete_for_collected_runs",
         "recommended_next_steps": next_steps,
     }
-    return redactor.data(payload)
+    # asdict copied the input lists. Replace their contents one item at a
+    # time so the raw and sanitized job trees don't have to coexist.
+    return redactor.data(payload, reuse_lists=True)
 
 
 def _inline(value: object, *, markdown: bool) -> str:
@@ -156,6 +188,14 @@ def _counted(count: int, noun: str) -> str:
 def render_text(report: Report, *, markdown: bool = False) -> str:
     """Render human-readable terminal or safely escaped Markdown output."""
     summary = report["summary"]
+
+    step_only_jobs = {
+        (run["metadata"]["id"], attempt["number"], job["metadata"]["id"])
+        for run in report.get("runs", [])
+        for attempt in run["attempts"]
+        for job in attempt["jobs"]
+        if job.get("log_scope") == "failed_step"
+    }
 
     def inline(value: object) -> str:
         return _inline(value, markdown=markdown)
@@ -195,6 +235,8 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
         label = f"Workflow run {item['run_id']} attempt {item['attempt']}"
         conclusion = inline(item["conclusion"].replace("_", " "))
         lines.append(f"- {source(label, item['url'])}: {conclusion}. No jobs listed.")
+    if summary["workflow_failures_without_jobs"] and summary["log_status_counts"]:
+        lines.append("")
     for status, count in summary["log_status_counts"].items():
         lines.append(f"Logs {inline(status.replace('_', ' '))}: {count}")
 
@@ -223,7 +265,9 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
             lines.extend([f"Attribution: {inline(verdict['verdict'])}", ""])
             lines.extend(f"- {inline(reason)}" for reason in verdict["reasons"])
         for job in group["occurrences"]:
-            lines.append(_occurrence_text(job, inline, source, markdown=markdown))
+            lines.append(
+                _occurrence_text(job, inline, source, step_only_jobs, markdown=markdown)
+            )
         if verdict:
             for label, refs in (
                 ("Baseline", verdict["baselines"]),
@@ -244,7 +288,7 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
         )
         for item in grouping["ungrouped"]:
             line = _occurrence_text(
-                item["occurrence"], inline, source, markdown=markdown
+                item["occurrence"], inline, source, step_only_jobs, markdown=markdown
             )
             advice = _CATEGORY_STEPS.get(item["occurrence"]["category"])
             lines.append(
@@ -255,18 +299,25 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
     if notes and markdown:
         lines.extend(["", "## Collection notes", ""])
         lines.extend(f"- {inline(note)}" for note in notes)
-    for step in summary["recommended_next_steps"]:
+    steps = summary["recommended_next_steps"]
+    if steps and lines[-1].startswith("- "):
+        lines.append("")
+    for step in steps:
         lines.append(f"Next step: {inline(step)}")
     return "\n".join(lines)
 
 
-def _occurrence_text(job, inline, source, *, markdown: bool) -> str:
+def _occurrence_text(
+    job, inline, source, step_only_jobs: set[JobKey], *, markdown: bool
+) -> str:
     category = inline(job["category"] or "insufficient evidence")
     status = inline(job["evidence_status"])
+    if (job["run_id"], job["attempt"], job["job_id"]) in step_only_jobs:
+        status += ", failed step only"
     label = f"Job {job['job_id']}"
     heading = source(label, job["job_url"]) if markdown else label
     line = f"- {heading}: {category} ({status})"
-    if not markdown:
+    if not markdown and github_source_url(job["job_url"] or ""):
         line += f" · {source('source', job['job_url'])}"
     if job["workflow_name"] or job["job_name"]:
         identity = " / ".join(

@@ -173,6 +173,29 @@ def test_non_test_source_diagnostics_can_group():
     assert report.groups[0].occurrence_count == 2
 
 
+def test_cross_platform_diagnostic_paths_group_and_keep_display_text():
+    win_log = r"pkg\module.py:9: error: Incompatible types [assignment]"
+    linux_log = "pkg/module.py:19: error: Incompatible types [assignment]"
+    other_file_log = "pkg/other.py:19: error: Incompatible types [assignment]"
+    run = workflow(
+        100,
+        [
+            failed_job(1, win_log, name="Windows / mypy"),
+            failed_job(2, linux_log, name="Linux / mypy"),
+            failed_job(3, other_file_log, name="Linux / mypy other"),
+        ],
+    )
+    report, _ = group_failures(evidence(run))
+    assert report.unique_failure_count == 2
+    by_count = sorted(report.groups, key=lambda g: g.occurrence_count, reverse=True)
+    grouped, separate = by_count
+    assert grouped.category == "typecheck"
+    assert grouped.occurrence_count == 2
+    assert [o.evidence_excerpt for o in grouped.occurrences] == [win_log, linux_log]
+    assert separate.occurrence_count == 1
+    assert separate.occurrences[0].evidence_excerpt == other_file_log
+
+
 def test_bazel_failures_group_by_target_and_outcome_without_action_counts():
     target = "//tests/math:sum_test (Aborted)"
     summary = "INFO: Build completed, 1 test FAILED, 24240 total actions"

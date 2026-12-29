@@ -1,5 +1,7 @@
 """Read-only GitHub Actions evidence collection."""
 
+import base64
+import hashlib
 import json
 import os
 import re
@@ -20,6 +22,9 @@ MAX_LOG_BYTES = 1024 * 1024
 MAX_METADATA_BYTES = 8 * MAX_LOG_BYTES
 MAX_TOTAL_LOG_BYTES = 10 * MAX_LOG_BYTES
 MAX_PAGES = 10
+MAX_WORKFLOW_BYTES = 128 * 1024
+_WORKFLOW_PATH = re.compile(r"\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml")
+_REVISION = re.compile(r"[0-9a-f]{40}", re.I)
 FAILED = {"failure", "timed_out", "startup_failure", "action_required"}
 REDIRECTS = {301, 302, 303, 307, 308}
 TRANSIENT = {408, 500, 502, 503, 504}
@@ -55,6 +60,12 @@ class Target:
     kind: str
     number: int
     attempt: int | None = None
+
+
+@dataclass(frozen=True)
+class WorkflowFile:
+    sha: str
+    text: str = field(repr=False)
 
 
 @dataclass
@@ -150,7 +161,9 @@ def _is_log_storage(url: httpx.URL) -> bool:
     )
 
 
-def _check_status(response: httpx.Response, *, log: bool) -> None:
+def _check_status(
+    response: httpx.Response, *, log: bool, authenticated: bool = True
+) -> None:
     status = response.status_code
     if status in {403, 429} and (
         status == 429
@@ -167,8 +180,14 @@ def _check_status(response: httpx.Response, *, log: bool) -> None:
     if log and status in {404, 410}:
         raise GitHubError("Job logs are unavailable or expired.", status=status)
     if status == 401:
+        if authenticated:
+            raise GitHubError(
+                "GitHub rejected authentication. Check your token.", status=status
+            )
         raise GitHubError(
-            "GitHub rejected authentication. Check your token.", status=status
+            "GitHub requires authentication for this request. "
+            "Provide GH_TOKEN or sign in with gh auth login.",
+            status=status,
         )
     if status in {403, 404}:
         raise GitHubError(
@@ -290,7 +309,11 @@ class GitHubClient:
                         url = self._linked_url(url, response.headers["location"])
                         continue
                     try:
-                        _check_status(response, log=log)
+                        _check_status(
+                            response,
+                            log=log,
+                            authenticated="Authorization" in headers,
+                        )
                     except GitHubError as error:
                         if error.rate_limited and use_api:
                             self._limits.rate_limit_message = str(error)
@@ -327,7 +350,10 @@ class GitHubClient:
         else:
             yield from response.iter_raw()
 
-    def _page(self, url: httpx.URL) -> tuple[dict[str, Any], httpx.URL | None]:
+    def _page(
+        self, url: httpx.URL, *, limit: int | None = None
+    ) -> tuple[dict[str, Any], httpx.URL | None]:
+        limit = MAX_METADATA_BYTES if limit is None else limit
         deadline = min(time.monotonic() + 30, self._limits.deadline)
         with self._response(url) as response:
             if (
@@ -341,7 +367,7 @@ class GitHubClient:
                     raise GitHubError(
                         "GitHub metadata download timed out.", partial=True
                     )
-                if len(data) + len(chunk) > MAX_METADATA_BYTES:
+                if len(data) + len(chunk) > limit:
                     raise GitHubError(
                         "GitHub metadata exceeded the response size limit."
                     )
@@ -396,14 +422,31 @@ class GitHubClient:
             url = next_url
         raise GitHubError("Baseline run listing exceeded thirty runs.")
 
-    def workflow_blob(self, repository: str, path: str, sha: str) -> str | None:
-        if not re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", path):
-            return None
+    def workflow_file(self, repository: str, path: str, sha: str) -> WorkflowFile:
+        if not _WORKFLOW_PATH.fullmatch(path) or not _REVISION.fullmatch(sha):
+            raise GitHubError("Workflow path or revision could not be verified.")
         url = API.join(f"/repos/{repository}/contents/{path}").copy_merge_params(
             {"ref": sha}
         )
-        payload, _ = self._page(url)
-        return payload.get("sha") if payload.get("type") == "file" else None
+        payload, _ = self._page(url, limit=2 * MAX_WORKFLOW_BYTES)
+        content, blob = payload.get("content"), payload.get("sha")
+        if (
+            payload.get("type") != "file"
+            or payload.get("encoding") != "base64"
+            or not isinstance(content, str)
+            or not isinstance(blob, str)
+        ):
+            raise GitHubError("Workflow contents are unavailable.")
+        try:
+            raw = base64.b64decode(content.replace("\n", ""), validate=True)
+            if len(raw) > MAX_WORKFLOW_BYTES:
+                raise ValueError
+            header = f"blob {len(raw)}\0".encode("ascii")
+            if hashlib.sha1(header + raw, usedforsecurity=False).hexdigest() != blob:
+                raise ValueError
+            return WorkflowFile(blob, raw.decode("utf-8-sig"))
+        except ValueError:
+            raise GitHubError("Workflow contents could not be verified.") from None
 
     def merge_parents(self, repository: str, sha: str) -> tuple[str, ...]:
         payload = self._get(f"/repos/{repository}/commits/{sha}")
@@ -516,7 +559,9 @@ class GitHubClient:
                 return bytes(data), "unsupported_content"
             return bytes(data), "downloaded"
 
-    def _job_log(self, root: str, job: Job, limit: int) -> tuple[bytes, str]:
+    def _job_log(
+        self, root: str, job: Job, remaining: int, notes: list[str]
+    ) -> tuple[bytes, str, int]:
         path = f"{root}/actions/jobs/{job.metadata['id']}"
         failed_steps = [
             item["number"]
@@ -525,22 +570,53 @@ class GitHubClient:
             and isinstance(item.get("number"), int)
             and item["number"] > 0
         ]
+        job_limit = min(MAX_LOG_BYTES, remaining)
         raw, status = self._log(
-            f"{path}/logs", limit, prefer_step=len(failed_steps) == 1
+            f"{path}/logs", job_limit, prefer_step=len(failed_steps) == 1
         )
-        if status != "use_failed_step":
-            return raw, status
-        try:
-            raw, status = self._log(
-                f"{path}/steps/{failed_steps[0]}/logs", limit, step=True
+        downloaded = len(raw)
+        if status == "use_failed_step":
+            try:
+                raw, status = self._log(
+                    f"{path}/steps/{failed_steps[0]}/logs", job_limit, step=True
+                )
+            except GitHubError as error:
+                if error.status not in {400, 403, 404, 410}:
+                    raise
+            else:
+                job.log_scope = "failed_step"
+                return raw, status, len(raw)
+            raw, status = self._log(f"{path}/logs", job_limit)
+            return raw, status, len(raw)
+        if status == "truncated" and len(failed_steps) == 1:
+            step_limit = min(MAX_LOG_BYTES, remaining - downloaded)
+            if step_limit <= 0:
+                return raw, status, downloaded
+            try:
+                step_raw, step_status = self._log(
+                    f"{path}/steps/{failed_steps[0]}/logs", step_limit, step=True
+                )
+            except GitHubError as error:
+                if error.partial:
+                    notes.append(
+                        f"Job {job.metadata['id']} failed-step log: "
+                        f"{self._redactor.text(str(error))}"
+                    )
+                return raw, status, downloaded
+            downloaded += len(step_raw)
+            usable = (step_status == "downloaded" and bool(step_raw)) or (
+                step_status == "truncated" and b"\n" in step_raw
             )
-        except GitHubError as error:
-            if error.status not in {400, 403, 404, 410}:
-                raise
-        else:
-            job.log_scope = "failed_step"
-            return raw, status
-        return self._log(f"{path}/logs", limit)
+            if usable:
+                job.log_scope = "failed_step"
+                return step_raw, step_status, downloaded
+            if step_status in {"timed_out", "interrupted"}:
+                notes.append(
+                    f"Job {job.metadata['id']} failed-step log: "
+                    f"GitHub failed-step log download was "
+                    f"{step_status.replace('_', ' ')}."
+                )
+        return raw, status, downloaded
 
     def collect(self, target: Target) -> Evidence:
         try:
@@ -579,7 +655,9 @@ class GitHubClient:
         for metadata in runs:
             run = Run(metadata, [])
             evidence.runs.append(run)
-            latest = metadata["run_attempt"]
+            latest = metadata.get("run_attempt")
+            if not isinstance(latest, int) or isinstance(latest, bool) or latest < 1:
+                raise GitHubError("GitHub returned unexpected evidence metadata.")
             if target.attempt is not None and target.attempt > latest:
                 raise GitHubError("The requested workflow attempt does not exist.")
             if metadata["status"] != "completed":
@@ -622,8 +700,8 @@ class GitHubClient:
                         job.log_status = "budget_exhausted"
                         continue
                     try:
-                        raw, job.log_status = self._job_log(
-                            root, job, min(MAX_LOG_BYTES, remaining)
+                        raw, job.log_status, downloaded = self._job_log(
+                            root, job, remaining, evidence.notes
                         )
                     except GitHubError as error:
                         if not error.partial and error.status not in {
@@ -636,7 +714,7 @@ class GitHubClient:
                         job.log_status = "unavailable"
                         evidence.notes.append(f"Job {item['id']}: {error}")
                         continue
-                    remaining -= len(raw)
+                    remaining -= downloaded
                     job.log = self.log_text(raw, job.log_status)
         return evidence
 

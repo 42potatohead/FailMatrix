@@ -2,7 +2,7 @@
 
 ## End-to-end tests
 
-The checked-in PR fixture sends the CLI through mocked GitHub REST responses, a signed log redirect, log classification, cross-workflow grouping, baseline comparison, and report rendering. It expects one suspected regression, one pre-existing failure, and four failed-job occurrences across two workflows. Tests also check that credentials are absent from output and never sent to log storage.
+The [shared PR fixture](../benchmarks/report_fixture.py) sends the CLI through mocked GitHub REST responses, a signed log redirect, log classification, cross-workflow grouping, baseline comparison, and report rendering. It expects one suspected regression, one pre-existing failure, and four failed-job occurrences across two workflows. Tests also check that credentials are absent from output and never sent to log storage.
 
 Run the fixture and local benchmark from a checkout:
 

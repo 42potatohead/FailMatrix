@@ -1,5 +1,6 @@
 import httpx
 import pytest
+from report_fixture import workflow_payload
 
 from failmatrix.attribution import _fetches_refspec, attribute_failures
 from failmatrix.github import (
@@ -72,6 +73,7 @@ def exercise(
     unavailable=False,
     evidence=None,
     parents=None,
+    workflows=None,
 ):
     requests = []
     baseline = {
@@ -106,11 +108,23 @@ def exercise(
             return httpx.Response(
                 200, json={"parents": [{"sha": sha} for sha in parents]}
             )
-        if path == f"{ROOT}/contents/{PATH}":
+        if path.startswith(f"{ROOT}/contents/"):
             ref = request.url.params["ref"]
             assert ref in {MERGE, BASE}
-            sha = "different" if changed_blob and ref == BASE else "same-blob"
-            return httpx.Response(200, json={"type": "file", "sha": sha})
+            file_path = path.removeprefix(f"{ROOT}/contents/")
+            if workflows is not None:
+                text = workflows.get((file_path, ref), workflows.get(file_path))
+                if text is None:
+                    return httpx.Response(404)
+                payload = workflow_payload(text)
+            else:
+                assert file_path == PATH
+                payload = (
+                    workflow_payload("jobs: {tests: {runs-on: windows-latest}}")
+                    if changed_blob and ref == BASE
+                    else workflow_payload()
+                )
+            return httpx.Response(200, json=payload)
         if path == f"{ROOT}/actions/runs/20/attempts/1":
             return httpx.Response(200, json=baseline)
         if path.endswith("/attempts/1/jobs") and previous is not None:
@@ -142,9 +156,109 @@ def test_passing_exact_base_config_suggests_regression():
     (ref,) = verdict.baselines
     assert ref.relation == "passing_baseline"
     assert ref.pr_job_id == 100
-    assert ref.workflow_blob_sha == "same-blob"
+    assert ref.workflow_blob_sha == workflow_payload()["sha"]
     assert ref.sha == BASE and ref.url.endswith("/20/job/200")
     assert not any(url.path.endswith("/logs") for url in requests)
+
+
+SHARED = ".github/workflows/shared.yml"
+LEAF = ".github/workflows/leaf.yml"
+NORMAL = "jobs: {test: {steps: [{uses: actions/checkout@v7}]}}"
+
+
+def calls(*paths):
+    return "jobs:\n" + "".join(
+        f"  job-{index}:\n    uses: ./{path}\n" for index, path in enumerate(paths)
+    )
+
+
+def test_unchanged_nested_workflows_are_cached_across_jobs_and_callers():
+    evidence = pr_evidence(
+        pr_jobs=[
+            Job(metadata(job_id, "failure", name=f"test{job_id}"), "downloaded", LOG)
+            for job_id in (100, 101)
+        ]
+    )
+    verdict, requests = exercise(
+        evidence=evidence,
+        jobs=[
+            metadata(job_id + 100, "success", name=f"test{job_id}")
+            for job_id in (100, 101)
+        ],
+        workflows={PATH: calls(SHARED, LEAF), SHARED: calls(LEAF), LEAF: NORMAL},
+    )
+    assert verdict.verdict == "suspected PR regression"
+    assert len(verdict.baselines) == 2
+    reads = [url for url in requests if "/contents/" in url.path]
+    assert len(reads) == len(set(reads)) == 6
+
+
+@pytest.mark.parametrize("changed", [SHARED, LEAF])
+@pytest.mark.parametrize("outcome", ["success", "failure"])
+def test_changed_nested_workflow_invalidates_passing_or_matching_baseline(
+    changed, outcome
+):
+    verdict, requests = exercise(
+        jobs=[metadata(200, outcome)],
+        logs={200: LOG},
+        workflows={
+            PATH: calls(SHARED),
+            SHARED: calls(LEAF),
+            LEAF: NORMAL,
+            (changed, BASE): NORMAL + "\n# Different blob",
+        },
+    )
+    assert verdict.verdict == "inconclusive"
+    assert "Local reusable workflow changed between revisions." in verdict.reasons
+    assert verdict.baselines[0].relation == "incompatible_configuration"
+    assert not any(url.path.endswith(("/jobs", "/logs")) for url in requests)
+
+
+@pytest.mark.parametrize("ref", [BASE, MERGE])
+def test_unavailable_reusable_workflow_at_either_revision_is_inconclusive(ref):
+    verdict, _ = exercise(workflows={PATH: calls(SHARED), (SHARED, ref): NORMAL})
+    assert verdict.verdict == "inconclusive"
+    assert verdict.baselines[0].relation == "incompatible_configuration"
+
+
+@pytest.mark.parametrize(
+    "text, reason",
+    [
+        ("jobs: [private-fixture", "Workflow YAML could not be parsed."),
+        ("jobs: {x: {uses: [], uses: 1}}", "Workflow YAML contains ambiguous keys."),
+        ("jobs: &x {test: *x}", "Workflow YAML aliases cannot be verified."),
+        (
+            "jobs: " + "[" * 33 + "0" + "]" * 33,
+            "Workflow YAML exceeds the nesting limit.",
+        ),
+        (
+            "jobs: {x: {uses: org/repo/.github/workflows/shared.yml@main}}",
+            "A non-local or invalid reusable workflow cannot be verified.",
+        ),
+        (
+            "jobs: {x: {uses: ./.github/workflows/../shared.yml}}",
+            "A non-local or invalid reusable workflow cannot be verified.",
+        ),
+        (calls(PATH), "Local reusable workflows contain a cycle."),
+    ],
+)
+def test_unverifiable_workflow_chain_is_inconclusive(text, reason):
+    verdict, requests = exercise(workflows={PATH: calls(SHARED), SHARED: text})
+    assert verdict.verdict == "inconclusive"
+    assert reason in verdict.reasons
+    assert all("private-fixture" not in item for item in verdict.reasons)
+    assert len([url for url in requests if "/contents/" in url.path]) == 4
+
+
+def test_workflow_traversal_stops_at_ten_files_including_caller():
+    paths = [PATH, *(f".github/workflows/call-{i}.yml" for i in range(10))]
+    workflows = {left: calls(right) for left, right in zip(paths, paths[1:])}
+    workflows[paths[-1]] = NORMAL
+    verdict, requests = exercise(workflows=workflows)
+    assert verdict.verdict == "inconclusive"
+    assert "Workflow verification exceeded the file limit." in verdict.reasons
+    assert len([url for url in requests if "/contents/" in url.path]) == 20
+    assert not any(url.path.endswith(paths[-1]) for url in requests)
 
 
 @pytest.mark.parametrize(
@@ -198,6 +312,27 @@ def test_matching_failure_preserves_fingerprint_and_excerpt():
     assert ref.relation == "matching_baseline_failure"
     assert ref.fingerprint
     assert ref.excerpt == "AssertionError: expected cart"
+
+
+def test_baseline_reasons_match_the_comparison_outcome():
+    matching, _ = exercise(jobs=[metadata(200, "failure")], logs={200: LOG})
+    assert matching.verdict == "observed pre-existing failure"
+    assert "Baseline failure fingerprint differs." not in matching.reasons
+    assert (
+        "A comparable base job reproduced the exact failure before the PR job."
+        in matching.reasons
+    )
+
+    differing, _ = exercise(jobs=[metadata(200, "failure")], logs={200: LOG + " twice"})
+    assert differing.verdict == "inconclusive"
+    assert differing.baselines[0].relation == "different_failure"
+    assert "Baseline failure fingerprint differs." in differing.reasons
+
+    unavailable, _ = exercise(jobs=[metadata(200, "failure")], logs={200: 403})
+    assert unavailable.verdict == "inconclusive"
+    assert unavailable.baselines[0].relation == "insufficient_baseline_log"
+    assert "Baseline failure fingerprint differs." not in unavailable.reasons
+    assert unavailable.reasons
 
 
 @pytest.mark.parametrize(
