@@ -298,7 +298,7 @@ def _occurrence_text(job, inline, source, *, markdown: bool) -> str:
     label = f"Job {job['job_id']}"
     heading = source(label, job["job_url"]) if markdown else label
     line = f"- {heading}: {category} ({status})"
-    if not markdown:
+    if not markdown and github_source_url(job["job_url"] or ""):
         line += f" · {source('source', job['job_url'])}"
     if job["workflow_name"] or job["job_name"]:
         identity = " / ".join(
