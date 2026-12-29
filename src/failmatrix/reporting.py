@@ -235,6 +235,8 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
         label = f"Workflow run {item['run_id']} attempt {item['attempt']}"
         conclusion = inline(item["conclusion"].replace("_", " "))
         lines.append(f"- {source(label, item['url'])}: {conclusion}. No jobs listed.")
+    if summary["workflow_failures_without_jobs"] and summary["log_status_counts"]:
+        lines.append("")
     for status, count in summary["log_status_counts"].items():
         lines.append(f"Logs {inline(status.replace('_', ' '))}: {count}")
 
@@ -297,7 +299,10 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
     if notes and markdown:
         lines.extend(["", "## Collection notes", ""])
         lines.extend(f"- {inline(note)}" for note in notes)
-    for step in summary["recommended_next_steps"]:
+    steps = summary["recommended_next_steps"]
+    if steps and lines[-1].startswith("- "):
+        lines.append("")
+    for step in steps:
         lines.append(f"Next step: {inline(step)}")
     return "\n".join(lines)
 
