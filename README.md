@@ -10,10 +10,12 @@ It runs locally, uses read-only GitHub access, and keeps links to the original
 runs, attempts, and jobs.
 
 **Published release:** [v0.1.1 on PyPI](https://pypi.org/project/failmatrix/0.1.1/).
-**Development:** `main` includes unreleased changes ahead of v0.1.2, including
-separate counts for failed jobs, failed attempts, and latest run outcomes, plus
-failed-step log labels in text reports. The output excerpts below come from
-`main`. See the [changelog](CHANGELOG.md) for release history.
+**Next patch:** **v0.1.2** is prepared from `main` with separate counts for
+failed jobs, failed attempts, and latest run outcomes, `failed step only` log
+labels, conflicting format rejection, chunked-log EOF and step-fallback fixes,
+reusable workflow verification, diagnostic accuracy and memory improvements.
+The output excerpts below come from `main`. See the [changelog](CHANGELOG.md)
+for release history.
 
 ## Quick start
 
