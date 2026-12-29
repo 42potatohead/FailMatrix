@@ -1,5 +1,6 @@
 """Safe presentation of untrusted CI evidence."""
 
+import hashlib
 import re
 import unicodedata
 from typing import Any
@@ -12,6 +13,9 @@ _ESCAPE = re.compile(
     r"|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
     r"|\x1b[ -/]*[@-Z\\-_]"
 )
+_NON_CLEAN_ASCII = re.compile(r"[^\t\n\x20-\x7e]")
+_NON_CLEAN_ASCII_RUN = re.compile(r"[^\t\n\x20-\x7e]+")
+_CONTROL_ASCII = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _PRIVATE_KEY = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?"
     r"(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)",
@@ -32,10 +36,52 @@ _SECRET_NAME = (
     r"|authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|client[-_]?secret"
     r"|access[-_]?key(?:[-_]?id)?|connection[-_]?string)"
 )
+_SECRET_KEYWORDS = (
+    "password",
+    "passwd",
+    "token",
+    "secret",
+    "credential",
+    "api_key",
+    "api-key",
+    "apikey",
+    "private_key",
+    "private-key",
+    "privatekey",
+    "authorization",
+    "cookie",
+    "access_key",
+    "access-key",
+    "accesskey",
+    "connection_string",
+    "connection-string",
+    "connectionstring",
+)
+_KNOWN_TOKEN_PREFIXES = (
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "xox",
+    "AKIA",
+    "ASIA",
+    "sk_live_",
+    "sk_test_",
+    "AIza",
+    "eyJ",
+)
+_LABEL_LINE = re.compile(
+    r"[^\r\n]*(?:password|passwd|token|secret|credential|api[-_]?key|private[-_]?key"
+    r"|authorization|cookie|access[-_]?key|connection[-_]?string)[^\r\n]*",
+    re.I,
+)
 _LABEL = re.compile(
     rf"(?i)(?<![\w-])((?:[\"']?{_SECRET_NAME}[\"']?)\s*[:=][ \t]*)"
     r"[^\r\n]+"
 )
+_SECRET_BLOCK_HINT = re.compile(r":[ \t]*[|>]")
 _SECRET_BLOCK = re.compile(
     rf"(?im)^([ \t]*(?:{_SECRET_NAME})[ \t]*:[ \t]*)[|>][+-]?[^\n]*"
     r"(?:\n[ \t]+[^\n]*)+"
@@ -49,20 +95,45 @@ _SIGNED = re.compile(
     r"(?i)(?:^|[&;])(?:sig|signature|key|code|se|sp|sv|x-amz-[^=]+|x-goog-[^=]+|"
     rf"awsaccesskeyid|googleaccessid|{_SECRET_NAME})="
 )
+_TAG_MIN_LEN = 256
+
+
+class _RedactedStr(str):
+    """A string already redacted for a specific Redactor secret set."""
+
+    __slots__ = ("_redactor_digest",)
+    _redactor_digest: bytes
+
+    def __new__(cls, value: str, digest: bytes) -> "_RedactedStr":
+        obj = super().__new__(cls, value)
+        obj._redactor_digest = digest
+        return obj
+
+    def __deepcopy__(self, memo: object) -> "_RedactedStr":
+        return self
+
+
+def _strip_disallowed(match: re.Match[str]) -> str:
+    return "".join(
+        char
+        for char in match.group(0)
+        if unicodedata.category(char) not in {"Cc", "Cf", "Cs"}
+    )
 
 
 def clean_text(value: str) -> str:
     """Remove terminal escape sequences, controls, and invisible formatting."""
-    # Printable text has no escape initiators or control/format characters.
-    # Keep the original string, especially for repeated report field names.
-    if value.isprintable():
+    # Printable ASCII (plus tab/newline) has no escape initiators, CR, or
+    # control/format/surrogate characters; return unchanged at C speed.
+    if not _NON_CLEAN_ASCII.search(value):
         return value
-    value = _ESCAPE.sub("", value).replace("\r\n", "\n").replace("\r", "")
-    return "".join(
-        char
-        for char in value
-        if char in "\n\t" or unicodedata.category(char) not in {"Cc", "Cf", "Cs"}
-    )
+    if "\x1b" in value or not value.isascii():
+        value = _ESCAPE.sub("", value)
+    if "\r" in value:
+        value = value.replace("\r\n", "\n").replace("\r", "")
+    if value.isascii():
+        return _CONTROL_ASCII.sub("", value)
+    return _NON_CLEAN_ASCII_RUN.sub(_strip_disallowed, value)
 
 
 def _signed_url(match: re.Match[str]) -> str:
@@ -73,25 +144,46 @@ def _signed_url(match: re.Match[str]) -> str:
     return url
 
 
+def _redact_label_line(match: re.Match[str]) -> str:
+    return _LABEL.sub(r"\1" + REDACTED, match.group(0))
+
+
 class Redactor:
     """Remove known credentials and recognizable secret formats before use."""
 
     def __init__(self, token: str | None = None) -> None:
         variants = {token, quote(token, safe="")} if token else set()
         self._secrets = tuple(sorted(variants, key=lambda value: (-len(value), value)))
+        self._digest = hashlib.sha256("\0".join(self._secrets).encode("utf-8")).digest()
 
     def text(self, value: str) -> str:
+        if isinstance(value, _RedactedStr) and value._redactor_digest == self._digest:
+            return value
         value = clean_text(value)
         for secret in self._secrets:
-            value = value.replace(secret, REDACTED)
-        value = _PRIVATE_KEY.sub(REDACTED, value)
-        value = _URL.sub(_signed_url, value)
-        value = _USERINFO.sub(r"\1" + REDACTED + "@", value)
-        value = _HEADER.sub(r"\1" + REDACTED, value)
-        value = _AUTH.sub(r"\1 " + REDACTED, value)
-        value = _SECRET_BLOCK.sub(r"\1" + REDACTED, value)
-        value = _LABEL.sub(r"\1" + REDACTED, value)
-        return _KNOWN_TOKEN.sub(REDACTED, value)
+            if secret in value:
+                value = value.replace(secret, REDACTED)
+        if "PRIVATE KEY-----" in value:
+            value = _PRIVATE_KEY.sub(REDACTED, value)
+        if "://" in value:
+            value = _URL.sub(_signed_url, value)
+            if "@" in value:
+                value = _USERINFO.sub(r"\1" + REDACTED + "@", value)
+        lower = value.lower()
+        has_secret_kw = any(keyword in lower for keyword in _SECRET_KEYWORDS)
+        if has_secret_kw and ("authorization" in lower or "cookie" in lower):
+            value = _HEADER.sub(r"\1" + REDACTED, value)
+        if "bearer" in lower or "basic" in lower:
+            value = _AUTH.sub(r"\1 " + REDACTED, value)
+        if has_secret_kw:
+            if _SECRET_BLOCK_HINT.search(value):
+                value = _SECRET_BLOCK.sub(r"\1" + REDACTED, value)
+            value = _LABEL_LINE.sub(_redact_label_line, value)
+        if any(prefix in value for prefix in _KNOWN_TOKEN_PREFIXES):
+            value = _KNOWN_TOKEN.sub(REDACTED, value)
+        if len(value) >= _TAG_MIN_LEN:
+            return _RedactedStr(value, self._digest)
+        return value
 
     def data(self, value: Any, *, reuse_lists: bool = False) -> Any:
         """Sanitize a tree. Only reuse lists in a private copy of the input."""

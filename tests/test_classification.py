@@ -246,3 +246,34 @@ def test_diagnostic_fingerprints_normalize_path_separators_and_line_offsets():
         )
         == 4
     )
+
+
+def test_classify_log_fast_path_preserves_failures_in_large_and_ansi_logs():
+    header = (
+        "2026-12-28T12:00:00Z ##[group]Run pytest\n"
+        "FAILED tests/test_mod.py::test_case_0 - AssertionError: expected 1 got 2\n"
+    )
+    pad = (
+        "INFO progress step running ok value=42 "
+        "path=/home/runner/work/repo/repo/src/a.py\n"
+    )
+    large = header + pad * 2000
+    result = classify_log(large, "downloaded")
+    assert result.category == "test"
+    assert result.primary_test_id == "tests/test_mod.py::test_case_0"
+    assert result.exception_type == "AssertionError"
+
+    # ANSI escape inside a keyword must still be classified after stripping ANSI.
+    ansi_split = "src/app.c:10:2: \x1b[31mer\x1b[0mror: undeclared identifier\n"
+    ansi_result = classify_log(ansi_split, "downloaded")
+    assert ansi_result.category == "build"
+
+    # Diagnostic lines with only a colon-line-col code (no "error" word) still classify.
+    ruff_line = "src/app.py:12:5: E501 Line too long\n"
+    assert classify_log(ruff_line, "downloaded").category == "lint"
+
+    # Error markers wrapping a pytest failure still extract the test ID.
+    marked = "##[error]FAILED tests/test_mod.py::test_case_1 - ValueError: boom\n"
+    marked_result = classify_log(marked, "downloaded")
+    assert marked_result.category == "test"
+    assert marked_result.primary_test_id == "tests/test_mod.py::test_case_1"

@@ -3,7 +3,7 @@ import pytest
 
 from failmatrix import github
 from failmatrix.github import GitHubClient, GitHubError, parse_target
-from failmatrix.security import Redactor, github_source_url
+from failmatrix.security import Redactor, clean_text, github_source_url
 
 RUN = "https://github.com/org/repo/actions/runs/10"
 
@@ -166,6 +166,55 @@ def test_metadata_limit_stops_streaming_and_omits_body(monkeypatch):
         with pytest.raises(GitHubError, match="size limit") as error:
             GitHubClient(http).collect(parse_target(RUN))
     assert "private-response" not in str(error.value)
+
+
+def test_clean_text_fast_path_matches_unicode_category_filtering():
+    import unicodedata
+
+    def reference(value: str) -> str:
+        from failmatrix.security import _ESCAPE
+
+        cleaned = _ESCAPE.sub("", value).replace("\r\n", "\n").replace("\r", "")
+        return "".join(
+            char
+            for char in cleaned
+            if char in "\n\t" or unicodedata.category(char) not in {"Cc", "Cf", "Cs"}
+        )
+
+    samples = [
+        "plain printable ASCII\nwith\ttabs and spaces\n",
+        "windows\r\ncrlf\rline\n",
+        "\x1b[31mred error\x1b[0m\x07\x00\x7f\n",
+        "café ✓ \u202ebidi\u200bzero\x9b31mhidden\n",
+    ]
+    for sample in samples:
+        assert clean_text(sample) == reference(sample)
+
+
+def test_redactor_skips_same_token_recheck_but_redacts_new_or_unredacted_text():
+    from dataclasses import asdict
+
+    from failmatrix.security import Redactor
+
+    pad = "INFO progress step running ok value=42 path=/work/src/a.py\n"
+    raw = pad * 20 + "Authorization: Bearer secret-bearer\n"
+    r1 = Redactor("tok-one")
+    r2 = Redactor("tok-one")
+    r_other = Redactor("tok-two")
+
+    first = r1.text(raw)
+    assert "secret-bearer" not in first
+    # Same-token redactor reuses the already-redacted string (including via asdict).
+    assert r2.text(first) is first
+    copied = asdict(github.Job(metadata={"id": 1}, log=first))
+    assert copied["log"] is first
+    assert r2.data(copied, reuse_lists=True)["log"] is first
+
+    # Plain, mutated, and different-token strings still go through redaction.
+    mutated = first + "api_key=leaked-value\n"
+    assert "leaked-value" not in r2.text(mutated)
+    with_second = r1.text(pad * 20 + "tok-two leaked\n")
+    assert "tok-two" not in r_other.text(with_second)
 
 
 def test_invalid_baseline_list_returns_safe_error():
