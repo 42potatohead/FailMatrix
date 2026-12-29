@@ -44,6 +44,19 @@ def evidence(*runs, head=HEAD):
     )
 
 
+def test_cleanup_errors_do_not_split_the_same_pytest_summary():
+    summary = "FAILED tests/test_a.py::test_alpha - failed check\n"
+    jobs = [
+        failed_job(1, summary),
+        failed_job(2, summary + "ValueError: cleanup failed\n"),
+    ]
+
+    report, _ = group_failures(evidence(workflow(100, jobs)))
+
+    assert report.unique_failure_count == 1
+    assert report.groups[0].occurrence_count == 2
+
+
 def test_duplicates_preserve_workflow_attempt_job_and_excerpt_across_a_matrix():
     windows = LOG.replace(
         "/home/runner/work/shop/shop/tests/test_cart.py",

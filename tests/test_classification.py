@@ -7,6 +7,32 @@ from failmatrix.classification import classify_log
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+def test_pytest_summary_does_not_label_a_later_exception():
+    summary = "##[group]Run tests\nFAILED tests/test_a.py::test_alpha - failed check\n"
+    result = classify_log(summary + "ValueError: cleanup failed\n", "downloaded")
+
+    assert result.primary_test_id == "tests/test_a.py::test_alpha"
+    assert result.message == "failed check"
+    assert result.exception_type is None
+    assert result.fingerprint == classify_log(summary, "downloaded").fingerprint
+
+
+def test_pytest_section_keeps_its_exception_through_the_summary():
+    log = (
+        "___ test_alpha ___\n"
+        "tests/test_a.py:8: in test_alpha\n"
+        "E   ValueError: invalid input\n"
+        "FAILED tests/test_a.py::test_alpha - ValueError: invalid input\n"
+        "RuntimeError: cleanup failed\n"
+    )
+    result = classify_log(log, "downloaded")
+
+    assert result.primary_test_id == "tests/test_a.py::test_alpha"
+    assert result.message == "ValueError: invalid input"
+    assert result.exception_type == "ValueError"
+    assert result.stack_trace == ('File "tests/test_a.py", line 8, in test_alpha',)
+
+
 def test_pytest_exception_outranks_displayed_source_assertion():
     log = (FIXTURES / "pytest_source_context_failure.log").read_text(encoding="utf-8")
     result = classify_log(log, "downloaded")

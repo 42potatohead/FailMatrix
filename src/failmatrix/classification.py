@@ -349,6 +349,10 @@ def classify_log(
             else (),
             strength,
         )
+        if summary:
+            # A pytest summary identifies this line, not a new failure section.
+            test_id = None
+            source_assertion = None
         if finding is None or (
             not failed_step_only and matches_failed_step(candidate.step),
             candidate.strength,
