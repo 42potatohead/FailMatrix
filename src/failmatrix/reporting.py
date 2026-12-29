@@ -25,6 +25,28 @@ _CATEGORY_STEPS = {
     "performance": "Repeat the benchmark on the same runner and check the threshold.",
     "test": "Open the failed test and source frame to reproduce the assertion locally.",
 }
+_TEST_LOG_STEP = (
+    "Inspect the failed test output in the linked job log to determine "
+    "why it failed or aborted."
+)
+
+
+def _has_assertion_or_trace(
+    group: Any, classifications: dict[JobKey, Classification]
+) -> bool:
+    for occurrence in group.occurrences:
+        result = classifications.get(
+            (occurrence.run_id, occurrence.attempt, occurrence.job_id)
+        )
+        if result is not None and (
+            result.stack_trace
+            or "AssertionError" in (result.exception_type or "")
+            or "AssertionError" in (result.message or "")
+        ):
+            return True
+        if "AssertionError" in (occurrence.evidence_excerpt or ""):
+            return True
+    return False
 
 
 def build_report(
@@ -38,14 +60,18 @@ def build_report(
     payload["grouping"] = asdict(grouping)
     payload["attribution"] = asdict(attribution)
     log_counts: Counter[str] = Counter()
-    attempts = jobs = failed_runs_without_checks = 0
+    attempts = failed_attempts = 0
+    jobs = failed_runs_without_checks = 0
     workflow_failures = []
     for run in payload["runs"]:
-        failed_checks = 0
+        latest = run["metadata"].get("run_attempt", 1)
+        latest_has_failed_check = False
         attempts += len(run["attempts"])
         for attempt in run["attempts"]:
             jobs += len(attempt["jobs"])
             outcome = attempt["metadata"].get("conclusion")
+            if outcome in FAILED:
+                failed_attempts += 1
             if not attempt["jobs"] and outcome in FAILED:
                 run_id = run["metadata"]["id"]
                 number = attempt["number"]
@@ -62,20 +88,29 @@ def build_report(
                 key = (run["metadata"]["id"], attempt["number"], job["metadata"]["id"])
                 result = classifications.get(key)
                 if result is not None:
-                    failed_checks += 1
+                    if attempt["number"] == latest:
+                        latest_has_failed_check = True
                     job["classification"] = asdict(result)
                     log_counts[result.evidence_status] += 1
-        if run["metadata"].get("conclusion") in FAILED and not failed_checks:
+        if run["metadata"].get("conclusion") in FAILED and not latest_has_failed_check:
             failed_runs_without_checks += 1
     verdicts = payload["attribution"]["verdicts"]
-    group_categories = {group.group_id: group.category for group in grouping.groups}
+    groups_by_id = {group.group_id: group for group in grouping.groups}
     for verdict in verdicts:
         verdict["recommended_next_step"] = _NEXT_STEPS[verdict["verdict"]]
         if verdict["verdict"] == "inconclusive" and attribution.base_sha is None:
             verdict["recommended_next_step"] = (
                 "Use the PR URL, if known, to find comparable base-revision results."
             )
-        advice = _CATEGORY_STEPS.get(group_categories.get(verdict["group_id"], ""))
+        group = groups_by_id.get(verdict["group_id"])
+        category = group.category if group is not None else ""
+        advice = _CATEGORY_STEPS.get(category)
+        if (
+            category == "test"
+            and group is not None
+            and not _has_assertion_or_trace(group, classifications)
+        ):
+            advice = _TEST_LOG_STEP
         if advice and verdict["verdict"] in {"inconclusive", "suspected PR regression"}:
             verdict["recommended_next_step"] += " " + advice
 
@@ -122,6 +157,7 @@ def build_report(
         "attempt_count": attempts,
         "job_count": jobs,
         "failed_check_count": len(classifications),
+        "failed_attempt_count": failed_attempts,
         "failed_run_count": failed_runs,
         "failed_runs_without_checks": failed_runs_without_checks,
         "workflow_failures_without_jobs": workflow_failures,
@@ -133,7 +169,9 @@ def build_report(
         else "complete_for_collected_runs",
         "recommended_next_steps": next_steps,
     }
-    return redactor.data(payload)
+    # asdict copied the input lists. Replace their contents one item at a
+    # time so the raw and sanitized job trees don't have to coexist.
+    return redactor.data(payload, reuse_lists=True)
 
 
 def _inline(value: object, *, markdown: bool) -> str:
@@ -181,15 +219,18 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
             f"{_counted(summary['attempt_count'], 'attempt')}, "
             f"{_counted(summary['job_count'], 'job')}.",
             "Failed checks observed: "
-            f"{_counted(summary['failed_check_count'], 'job attempt')} "
-            f"across {_counted(summary['failed_run_count'], 'failed workflow')}.",
+            f"{_counted(summary['failed_check_count'], 'job attempt')}.",
+            f"Failed workflow attempts: {summary['failed_attempt_count']} "
+            f"of {summary['attempt_count']} collected.",
+            f"Runs whose latest attempt failed: {summary['failed_run_count']} "
+            f"of {summary['run_count']}.",
         ]
     )
     if summary["analysis_status"] == "incomplete":
         lines.append("Analysis incomplete. Counts cover collected evidence only.")
     if summary["failed_runs_without_checks"]:
         count = summary["failed_runs_without_checks"]
-        lines.append(f"Failed workflows without recorded failed checks: {count}.")
+        lines.append(f"Latest run failures without recorded failed checks: {count}.")
     for item in summary["workflow_failures_without_jobs"]:
         label = f"Workflow run {item['run_id']} attempt {item['attempt']}"
         conclusion = inline(item["conclusion"].replace("_", " "))
@@ -271,7 +312,7 @@ def _occurrence_text(
     label = f"Job {job['job_id']}"
     heading = source(label, job["job_url"]) if markdown else label
     line = f"- {heading}: {category} ({status})"
-    if not markdown:
+    if not markdown and github_source_url(job["job_url"] or ""):
         line += f" · {source('source', job['job_url'])}"
     if job["workflow_name"] or job["job_name"]:
         identity = " / ".join(

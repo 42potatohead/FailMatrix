@@ -6,8 +6,10 @@ from typer.testing import CliRunner
 
 from failmatrix import cli
 from failmatrix.attribution import Attribution, Reference, Verdict
-from failmatrix.github import Attempt, Evidence, Job, Run
-from failmatrix.reporting import render_text
+from failmatrix.github import Attempt, Evidence, Job, Run, parse_target
+from failmatrix.grouping import group_failures
+from failmatrix.reporting import build_report, render_text
+from failmatrix.security import Redactor
 
 SHA = "1" * 40
 BASE = "2" * 40
@@ -31,15 +33,28 @@ def fixture(monkeypatch, *, flaky=False):
             "downloaded",
             "FAILED tests/test_cart.py::test_item - AssertionError: expected stock",
         )
-        missing = Job(
-            {"id": 12, "html_url": "javascript:alert(1)", "api_key": "unsafe-value"},
-            "unavailable",
-        )
+        attempts = [Attempt(1, metadata, [good])]
+        notes = []
+        if flaky:
+            metadata = {**metadata, "conclusion": "success", "run_attempt": 2}
+            passed = Job({"id": 13, "status": "completed", "conclusion": "success"})
+            attempts.append(Attempt(2, metadata, [passed]))
+        else:
+            missing = Job(
+                {
+                    "id": 12,
+                    "html_url": "javascript:alert(1)",
+                    "api_key": "unsafe-value",
+                },
+                "unavailable",
+            )
+            attempts[0].jobs.append(missing)
+            notes.append(f"Job 12 logs unavailable. Protected credential: {TOKEN}")
         return Evidence(
             target,
             {"number": 3, "head": {"sha": SHA}, "base": {"sha": BASE, "ref": "main"}},
-            [Run(metadata, [Attempt(1, metadata, [good, missing])])],
-            [f"Job 12 logs unavailable. Protected credential: {TOKEN}"],
+            [Run(metadata, attempts)],
+            notes,
         )
 
     def attribute(evidence, grouping, github):
@@ -97,6 +112,8 @@ def test_terminal_report_explains_incomplete_analysis_and_next_steps(monkeypatch
     assert "observed pre-existing failure" in result.stdout
     assert "https://github.com/org/repo/actions/runs/9/job/19" in result.stdout
     assert "Review the linked base failure" in result.stdout
+    assert "source https://github.com/org/repo/actions/runs/10/job/11" in result.stdout
+    assert "· source ·" not in result.stdout
     assert "Job 12 logs unavailable" in result.stderr
     assert TOKEN not in result.output
     assert "\x1b" not in result.output and "\u202e" not in result.output
@@ -121,6 +138,29 @@ def test_markdown_escapes_untrusted_content_and_keeps_github_links(monkeypatch):
     assert TOKEN not in result.stdout
 
 
+def test_repeated_reports_redact_private_copies_without_changing_inputs():
+    steps = [{"name": f"Run {TOKEN}", "api_key": "unsafe-value"}]
+    job = Job({"id": 11, "steps": steps, "labels": (TOKEN,)}, "unavailable")
+    metadata = {"id": 10, "head_sha": SHA, "conclusion": "failure"}
+    run = Run(metadata, [Attempt(1, metadata, [job])])
+    evidence = Evidence(parse_target(URL), runs=[run], notes=[TOKEN])
+    grouping, classifications = group_failures(evidence)
+    attribution = Attribution(None, None, [], grouping.ungrouped_occurrence_count)
+    inputs = (evidence, grouping, classifications, attribution)
+    original = deepcopy(inputs)
+
+    report = build_report(*inputs, Redactor(TOKEN))
+    again = build_report(*inputs, Redactor(TOKEN))
+    assert json.dumps(report) == json.dumps(again)
+    assert report["notes"] == ["[redacted]"]
+    result = report["runs"][0]["attempts"][0]["jobs"][0]["metadata"]
+    assert result["steps"] == [{"name": "Run [redacted]", "api_key": "[redacted]"}]
+    assert result["labels"] == ["[redacted]"]
+    result["steps"].clear()
+    assert inputs == original
+    assert report != again
+
+
 def test_json_formats_preserve_schema_and_redact_all_nested_evidence(monkeypatch):
     fixture(monkeypatch)
     legacy = CliRunner().invoke(cli.app, ["ingest", "--json", URL])
@@ -131,6 +171,9 @@ def test_json_formats_preserve_schema_and_redact_all_nested_evidence(monkeypatch
     report = json.loads(legacy.stdout)
     assert report == json.loads(explicit.stdout)
     assert report["summary"]["failed_check_count"] == 2
+    assert report["summary"]["failed_attempt_count"] == 1
+    assert report["summary"]["failed_run_count"] == 1
+    assert report["summary"]["failed_runs_without_checks"] == 0
     assert report["summary"]["analysis_status"] == "incomplete"
     assert report["grouping"]["unique_failure_count"] == 1
     verdict = report["attribution"]["verdicts"][0]
@@ -167,6 +210,34 @@ def test_invalid_format_does_not_echo_input():
     assert TOKEN not in result.output
 
 
+@pytest.mark.parametrize("format_name", ["terminal", "markdown"])
+def test_passing_rerun_keeps_failed_attempt_in_summary(monkeypatch, format_name):
+    fixture(monkeypatch, flaky=True)
+    result = CliRunner().invoke(cli.app, ["ingest", "--format", format_name, URL])
+    assert result.exit_code == 0
+    assert "Failed checks observed: 1 job attempt." in result.stdout
+    assert "Failed workflow attempts: 1 of 2 collected." in result.stdout
+    assert "Runs whose latest attempt failed: 0 of 1." in result.stdout
+    assert "Attribution: possible flaky behavior" in result.stdout
+
+
+def test_passing_rerun_preserves_both_attempts_and_latest_run_count(monkeypatch):
+    fixture(monkeypatch, flaky=True)
+    result = CliRunner().invoke(cli.app, ["ingest", "--json", URL])
+    assert result.exit_code == 0
+    report = json.loads(result.stdout)
+    summary = report["summary"]
+    assert summary["failed_check_count"] == 1
+    assert summary["failed_attempt_count"] == 1
+    assert summary["failed_run_count"] == 0
+    first, latest = report["runs"][0]["attempts"]
+    assert (first["number"], first["metadata"]["conclusion"]) == (1, "failure")
+    assert (latest["number"], latest["metadata"]["conclusion"]) == (2, "success")
+    verdict = report["attribution"]["verdicts"][0]
+    assert verdict["verdict"] == "possible flaky behavior"
+    assert verdict["pr_reruns"][0]["job_id"] == 13
+
+
 def test_flaky_next_step_compares_attempts_and_logs(monkeypatch):
     fixture(monkeypatch, flaky=True)
     result = CliRunner().invoke(cli.app, ["ingest", "--format", "markdown", URL])
@@ -193,6 +264,7 @@ def test_report_count_grammar(count, suffix, group_sizes, markdown):
             "attempt_count": count,
             "job_count": count,
             "failed_check_count": count,
+            "failed_attempt_count": count,
             "failed_run_count": count,
             "analysis_status": "complete_for_collected_runs",
             "failed_runs_without_checks": 0,
@@ -224,10 +296,9 @@ def test_report_count_grammar(count, suffix, group_sizes, markdown):
         f"Collected {count} run{suffix}, {count} attempt{suffix}, {count} job{suffix}."
         in rendered
     )
-    assert (
-        f"Failed checks observed: {count} job attempt{suffix} "
-        f"across {count} failed workflow{suffix}." in rendered
-    )
+    assert f"Failed checks observed: {count} job attempt{suffix}." in rendered
+    assert f"Failed workflow attempts: {count} of {count} collected." in rendered
+    assert f"Runs whose latest attempt failed: {count} of {count}." in rendered
     assert (
         f"Failure grouping: {sum(group_sizes)} occurrence{suffix}, "
         f"{count} unique supported failure{suffix}, 0 ungrouped." in rendered
@@ -240,3 +311,77 @@ def test_report_count_grammar(count, suffix, group_sizes, markdown):
             "## F1  test  2 occurrences" if markdown else "F1  test  2 occurrences"
         )
         assert heading in rendered.splitlines()
+
+
+@pytest.mark.parametrize("verdict_name", ["inconclusive", "suspected PR regression"])
+def test_aborted_test_without_trace_points_to_job_log(verdict_name):
+    log = (
+        "FAIL: //tests/pallas:pallas_shape_poly_test_tpu (Aborted)\n"
+        "INFO: Build completed, 1 test FAILED, 24240 total actions\n"
+    )
+    metadata = {"id": 1, "head_sha": SHA, "workflow_id": 1, "name": "Bazel"}
+    job = Job(
+        {"id": 10, "name": "t", "status": "completed", "conclusion": "failure"},
+        "downloaded",
+        log,
+    )
+    evidence = Evidence(
+        parse_target("https://github.com/o/r/actions/runs/1"),
+        None,
+        [Run(metadata, [Attempt(1, {**metadata, "conclusion": "failure"}, [job])])],
+    )
+    grouping, classifications = group_failures(evidence)
+    verdict = Verdict(grouping.groups[0].group_id, verdict_name, ["reason"], [], [])
+    report = build_report(
+        evidence,
+        grouping,
+        classifications,
+        Attribution(None, None, [verdict], 0),
+        Redactor(),
+    )
+    step = report["attribution"]["verdicts"][0]["recommended_next_step"]
+    assert "Inspect the failed test output in the linked job log" in step
+    assert "source frame" not in step
+    assert "reproduce the assertion" not in step
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        "FAILED tests/test_cart.py::test_item - AssertionError: expected stock\n",
+        (
+            "____ test_item ____\n"
+            "tests/test_cart.py:12: in test_item\n"
+            "    check()\n"
+            "E   RuntimeError: boom\n"
+            "FAILED tests/test_cart.py::test_item - RuntimeError: boom\n"
+        ),
+    ],
+)
+def test_test_failure_with_assertion_or_trace_keeps_source_frame_advice(log):
+    metadata = {"id": 1, "head_sha": SHA, "workflow_id": 1, "name": "pytest"}
+    job = Job(
+        {"id": 10, "name": "t", "status": "completed", "conclusion": "failure"},
+        "downloaded",
+        log,
+    )
+    evidence = Evidence(
+        parse_target("https://github.com/o/r/actions/runs/1"),
+        None,
+        [Run(metadata, [Attempt(1, {**metadata, "conclusion": "failure"}, [job])])],
+    )
+    grouping, classifications = group_failures(evidence)
+    assert grouping.groups[0].category == "test"
+    verdict = Verdict(grouping.groups[0].group_id, "inconclusive", ["reason"], [], [])
+    report = build_report(
+        evidence,
+        grouping,
+        classifications,
+        Attribution(None, None, [verdict], 0),
+        Redactor(),
+    )
+    step = report["attribution"]["verdicts"][0]["recommended_next_step"]
+    assert (
+        "Open the failed test and source frame to reproduce the assertion locally."
+        in step
+    )
