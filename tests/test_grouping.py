@@ -173,7 +173,7 @@ def test_non_test_source_diagnostics_can_group():
     assert report.groups[0].occurrence_count == 2
 
 
-def test_bazel_target_requires_more_than_a_build_summary_to_group():
+def test_bazel_failures_group_by_target_and_outcome_without_action_counts():
     target = "//tests/math:sum_test (Aborted)"
     summary = "INFO: Build completed, 1 test FAILED, 24240 total actions"
     log = f"FAIL: {target}\n{summary}"
@@ -182,13 +182,19 @@ def test_bazel_target_requires_more_than_a_build_summary_to_group():
         100,
         [
             failed_job(1, log),
-            failed_job(2, detail),
-            failed_job(3, detail.replace("24240", "24241")),
-            failed_job(4, detail.replace(":sum_test", ":other_test")),
-            failed_job(5, detail.replace(":sum_test", ":")),
+            failed_job(2, log.replace("24240", "24241")),
+            failed_job(3, log.replace(":sum_test", ":other_test")),
+            failed_job(4, log.replace("Aborted", "Timed out")),
+            failed_job(5, detail),
+            failed_job(6, detail.replace("24240", "24241")),
+            failed_job(7, detail.replace(":sum_test", ":")),
+            failed_job(8, log.replace("sum_test", "[redacted]")),
+            failed_job(9, "FAIL: test_add (example.Class)"),
         ],
     )
     report, _ = group_failures(evidence(run))
-    assert [item.occurrence.job_id for item in report.ungrouped] == [1, 5]
-    assert report.ungrouped[0].reason == "insufficient_evidence"
-    assert sorted(group.occurrence_count for group in report.groups) == [1, 2]
+    assert [item.occurrence.job_id for item in report.ungrouped] == [7, 8, 9]
+    assert all(item.reason == "insufficient_evidence" for item in report.ungrouped)
+    assert sorted(
+        [item.job_id for item in group.occurrences] for group in report.groups
+    ) == [[1, 2], [3], [4], [5, 6]]
