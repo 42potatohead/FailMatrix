@@ -7,7 +7,9 @@ from dataclasses import dataclass, replace
 
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?Z?[ \t]")
-_LOCATION = re.compile(r"^([\w./\\-]+\.[\w]+):\d+(?::\d+)?(?=[:\s])")
+_LOCATION = re.compile(
+    r"^((?:[A-Za-z]:[/\\])?[\w./\\-]+\.[\w]+)(?::\d+(?::\d+)?|\(\d+,\d+\))(?=[:\s])"
+)
 _RUNNER_PATH = re.compile(
     r"(?:/home/runner/work/|/Users/runner/work/|/__w/|[A-Za-z]:[/\\]a[/\\])"
     r"[^/\\\s]+[/\\][^/\\\s]+[/\\]"
@@ -153,9 +155,16 @@ class _Finding:
     strength: int
 
 
+def _normalize_location(match: re.Match[str]) -> str:
+    path = match.group(1).replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    return path
+
+
 def _normalize(message: str) -> str:
     message = _RUNNER_PATH.sub("", message)
-    message = _LOCATION.sub(r"\1", message)
+    message = _LOCATION.sub(_normalize_location, message)
     message = re.sub(r"(?<= at )0x[0-9a-fA-F]+(?=>|\b)", "<address>", message)
     return " ".join(message.split())
 
