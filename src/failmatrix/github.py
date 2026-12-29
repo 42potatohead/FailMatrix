@@ -1,5 +1,7 @@
 """Read-only GitHub Actions evidence collection."""
 
+import base64
+import hashlib
 import json
 import os
 import re
@@ -20,6 +22,9 @@ MAX_LOG_BYTES = 1024 * 1024
 MAX_METADATA_BYTES = 8 * MAX_LOG_BYTES
 MAX_TOTAL_LOG_BYTES = 10 * MAX_LOG_BYTES
 MAX_PAGES = 10
+MAX_WORKFLOW_BYTES = 128 * 1024
+_WORKFLOW_PATH = re.compile(r"\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml")
+_REVISION = re.compile(r"[0-9a-f]{40}", re.I)
 FAILED = {"failure", "timed_out", "startup_failure", "action_required"}
 REDIRECTS = {301, 302, 303, 307, 308}
 TRANSIENT = {408, 500, 502, 503, 504}
@@ -55,6 +60,12 @@ class Target:
     kind: str
     number: int
     attempt: int | None = None
+
+
+@dataclass(frozen=True)
+class WorkflowFile:
+    sha: str
+    text: str = field(repr=False)
 
 
 @dataclass
@@ -339,7 +350,10 @@ class GitHubClient:
         else:
             yield from response.iter_raw()
 
-    def _page(self, url: httpx.URL) -> tuple[dict[str, Any], httpx.URL | None]:
+    def _page(
+        self, url: httpx.URL, *, limit: int | None = None
+    ) -> tuple[dict[str, Any], httpx.URL | None]:
+        limit = MAX_METADATA_BYTES if limit is None else limit
         deadline = min(time.monotonic() + 30, self._limits.deadline)
         with self._response(url) as response:
             if (
@@ -353,7 +367,7 @@ class GitHubClient:
                     raise GitHubError(
                         "GitHub metadata download timed out.", partial=True
                     )
-                if len(data) + len(chunk) > MAX_METADATA_BYTES:
+                if len(data) + len(chunk) > limit:
                     raise GitHubError(
                         "GitHub metadata exceeded the response size limit."
                     )
@@ -408,14 +422,31 @@ class GitHubClient:
             url = next_url
         raise GitHubError("Baseline run listing exceeded thirty runs.")
 
-    def workflow_blob(self, repository: str, path: str, sha: str) -> str | None:
-        if not re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", path):
-            return None
+    def workflow_file(self, repository: str, path: str, sha: str) -> WorkflowFile:
+        if not _WORKFLOW_PATH.fullmatch(path) or not _REVISION.fullmatch(sha):
+            raise GitHubError("Workflow path or revision could not be verified.")
         url = API.join(f"/repos/{repository}/contents/{path}").copy_merge_params(
             {"ref": sha}
         )
-        payload, _ = self._page(url)
-        return payload.get("sha") if payload.get("type") == "file" else None
+        payload, _ = self._page(url, limit=2 * MAX_WORKFLOW_BYTES)
+        content, blob = payload.get("content"), payload.get("sha")
+        if (
+            payload.get("type") != "file"
+            or payload.get("encoding") != "base64"
+            or not isinstance(content, str)
+            or not isinstance(blob, str)
+        ):
+            raise GitHubError("Workflow contents are unavailable.")
+        try:
+            raw = base64.b64decode(content.replace("\n", ""), validate=True)
+            if len(raw) > MAX_WORKFLOW_BYTES:
+                raise ValueError
+            header = f"blob {len(raw)}\0".encode("ascii")
+            if hashlib.sha1(header + raw, usedforsecurity=False).hexdigest() != blob:
+                raise ValueError
+            return WorkflowFile(blob, raw.decode("utf-8-sig"))
+        except ValueError:
+            raise GitHubError("Workflow contents could not be verified.") from None
 
     def merge_parents(self, repository: str, sha: str) -> tuple[str, ...]:
         payload = self._get(f"/repos/{repository}/commits/{sha}")
