@@ -45,4 +45,4 @@ Attribution: suspected PR regression for 1 verified job
 
 The targeted view helped separate a repeated failure from four independent issues and identified a base comparison worth reviewing. **Evidence limit:** The targeted post-fix JSON and exact workflow/job links are not available in this checkout, so this page cannot independently verify the four occurrences or reproduce the base comparison. Full PR ingestion can discover a different set of workflows or stop at network and API limits. Missing logs, incompatible configuration, and incomplete baselines must remain inconclusive.
 
-For reproducible offline examples of report structure and verdict rules, see the [end-to-end fixture](../tests/test_end_to_end.py) and [release validation notes](RELEASE_VALIDATION.md). Review any generated report before sharing it; redaction cannot recognize every private value.
+For reproducible offline examples of report structure and verdict rules, see the [end-to-end fixture](../benchmarks/report_fixture.py) and [release validation notes](RELEASE_VALIDATION.md). Review any generated report before sharing it; redaction cannot recognize every private value.

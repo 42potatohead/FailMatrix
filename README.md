@@ -44,7 +44,7 @@ failmatrix ingest https://github.com/OWNER/REPO/pull/123
 
 ## Collect GitHub Actions evidence
 
-A checked-in [synthetic end-to-end fixture](tests/test_end_to_end.py) verifies a report with four failed checks, two supported groups, and both a suspected regression and an observed pre-existing failure. Its terminal and Markdown reports include `Failed checks observed: 4`, the two verdicts, source links, and next steps. Run `uv run --locked pytest tests/test_end_to_end.py` to reproduce this example without GitHub access. Real results depend on available logs and comparable baseline runs.
+A checked-in [synthetic end-to-end fixture](benchmarks/report_fixture.py) verifies a report with four failed checks, two supported groups, and both a suspected regression and an observed pre-existing failure. Its terminal and Markdown reports include `Failed checks observed: 4`, the two verdicts, source links, and next steps. Run `uv run --locked pytest tests/test_end_to_end.py` to reproduce this example without GitHub access. Real results depend on available logs and comparable baseline runs.
 
 Selected lines from that verified Markdown report (synthetic repository and commits):
 
