@@ -334,6 +334,9 @@ def classify_log(
             strength = 2
         elif exception and not exception["message"]:
             strength = 2
+        elif category == "test" and exception and not test_id and step_ids:
+            # An unscoped assertion after a summary cannot outrank the named test.
+            strength = 2
         if test and not exception:
             strength = 2
         if re.match(r"^npm (?:error|ERR!) code \S+$", message, re.I):
