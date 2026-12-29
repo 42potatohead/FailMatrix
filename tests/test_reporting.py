@@ -332,3 +332,77 @@ def test_report_count_grammar(count, suffix, group_sizes, markdown):
             "## F1  test  2 occurrences" if markdown else "F1  test  2 occurrences"
         )
         assert heading in rendered.splitlines()
+
+
+@pytest.mark.parametrize("verdict_name", ["inconclusive", "suspected PR regression"])
+def test_aborted_test_without_trace_points_to_job_log(verdict_name):
+    log = (
+        "FAIL: //tests/pallas:pallas_shape_poly_test_tpu (Aborted)\n"
+        "INFO: Build completed, 1 test FAILED, 24240 total actions\n"
+    )
+    metadata = {"id": 1, "head_sha": SHA, "workflow_id": 1, "name": "Bazel"}
+    job = Job(
+        {"id": 10, "name": "t", "status": "completed", "conclusion": "failure"},
+        "downloaded",
+        log,
+    )
+    evidence = Evidence(
+        parse_target("https://github.com/o/r/actions/runs/1"),
+        None,
+        [Run(metadata, [Attempt(1, {**metadata, "conclusion": "failure"}, [job])])],
+    )
+    grouping, classifications = group_failures(evidence)
+    verdict = Verdict(grouping.groups[0].group_id, verdict_name, ["reason"], [], [])
+    report = build_report(
+        evidence,
+        grouping,
+        classifications,
+        Attribution(None, None, [verdict], 0),
+        Redactor(),
+    )
+    step = report["attribution"]["verdicts"][0]["recommended_next_step"]
+    assert "Inspect the failed test output in the linked job log" in step
+    assert "source frame" not in step
+    assert "reproduce the assertion" not in step
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        "FAILED tests/test_cart.py::test_item - AssertionError: expected stock\n",
+        (
+            "____ test_item ____\n"
+            "tests/test_cart.py:12: in test_item\n"
+            "    check()\n"
+            "E   RuntimeError: boom\n"
+            "FAILED tests/test_cart.py::test_item - RuntimeError: boom\n"
+        ),
+    ],
+)
+def test_test_failure_with_assertion_or_trace_keeps_source_frame_advice(log):
+    metadata = {"id": 1, "head_sha": SHA, "workflow_id": 1, "name": "pytest"}
+    job = Job(
+        {"id": 10, "name": "t", "status": "completed", "conclusion": "failure"},
+        "downloaded",
+        log,
+    )
+    evidence = Evidence(
+        parse_target("https://github.com/o/r/actions/runs/1"),
+        None,
+        [Run(metadata, [Attempt(1, {**metadata, "conclusion": "failure"}, [job])])],
+    )
+    grouping, classifications = group_failures(evidence)
+    assert grouping.groups[0].category == "test"
+    verdict = Verdict(grouping.groups[0].group_id, "inconclusive", ["reason"], [], [])
+    report = build_report(
+        evidence,
+        grouping,
+        classifications,
+        Attribution(None, None, [verdict], 0),
+        Redactor(),
+    )
+    step = report["attribution"]["verdicts"][0]["recommended_next_step"]
+    assert (
+        "Open the failed test and source frame to reproduce the assertion locally."
+        in step
+    )

@@ -25,6 +25,28 @@ _CATEGORY_STEPS = {
     "performance": "Repeat the benchmark on the same runner and check the threshold.",
     "test": "Open the failed test and source frame to reproduce the assertion locally.",
 }
+_TEST_LOG_STEP = (
+    "Inspect the failed test output in the linked job log to determine "
+    "why it failed or aborted."
+)
+
+
+def _has_assertion_or_trace(
+    group: Any, classifications: dict[JobKey, Classification]
+) -> bool:
+    for occurrence in group.occurrences:
+        result = classifications.get(
+            (occurrence.run_id, occurrence.attempt, occurrence.job_id)
+        )
+        if result is not None and (
+            result.stack_trace
+            or "AssertionError" in (result.exception_type or "")
+            or "AssertionError" in (result.message or "")
+        ):
+            return True
+        if "AssertionError" in (occurrence.evidence_excerpt or ""):
+            return True
+    return False
 
 
 def build_report(
@@ -73,14 +95,22 @@ def build_report(
         if run["metadata"].get("conclusion") in FAILED and not latest_has_failed_check:
             failed_runs_without_checks += 1
     verdicts = payload["attribution"]["verdicts"]
-    group_categories = {group.group_id: group.category for group in grouping.groups}
+    groups_by_id = {group.group_id: group for group in grouping.groups}
     for verdict in verdicts:
         verdict["recommended_next_step"] = _NEXT_STEPS[verdict["verdict"]]
         if verdict["verdict"] == "inconclusive" and attribution.base_sha is None:
             verdict["recommended_next_step"] = (
                 "Use the PR URL, if known, to find comparable base-revision results."
             )
-        advice = _CATEGORY_STEPS.get(group_categories.get(verdict["group_id"], ""))
+        group = groups_by_id.get(verdict["group_id"])
+        category = group.category if group is not None else ""
+        advice = _CATEGORY_STEPS.get(category)
+        if (
+            category == "test"
+            and group is not None
+            and not _has_assertion_or_trace(group, classifications)
+        ):
+            advice = _TEST_LOG_STEP
         if advice and verdict["verdict"] in {"inconclusive", "suspected PR regression"}:
             verdict["recommended_next_step"] += " " + advice
 
