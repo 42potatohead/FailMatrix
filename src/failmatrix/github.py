@@ -25,7 +25,8 @@ MAX_PAGES = 10
 MAX_WORKFLOW_BYTES = 128 * 1024
 _WORKFLOW_PATH = re.compile(r"\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml")
 _REVISION = re.compile(r"[0-9a-f]{40}", re.I)
-FAILED = {"failure", "timed_out", "startup_failure", "action_required"}
+FAILED = {"failure", "timed_out", "startup_failure"}
+NON_PASSING_WORKFLOW = FAILED | {"action_required"}
 REDIRECTS = {301, 302, 303, 307, 308}
 TRANSIENT = {408, 500, 502, 503, 504}
 COLLECTION_SECONDS = 180
@@ -682,7 +683,10 @@ class GitHubClient:
                         continue
                 attempt = Attempt(number, attempt_metadata, [])
                 run.attempts.append(attempt)
-                if not jobs and attempt_metadata.get("conclusion") in FAILED:
+                if (
+                    not jobs
+                    and attempt_metadata.get("conclusion") in NON_PASSING_WORKFLOW
+                ):
                     conclusion = attempt_metadata["conclusion"]
                     evidence.notes.append(
                         f"Run {metadata['id']} attempt {number}: GitHub reports "

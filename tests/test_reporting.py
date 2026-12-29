@@ -144,6 +144,37 @@ def _report_for(evidence):
     return build_report(evidence, grouping, classifications, attribution, Redactor())
 
 
+@pytest.mark.parametrize("with_jobs", [False, True])
+def test_action_required_is_incomplete_without_counting_as_failure(with_jobs):
+    gate = {"id": 10, "status": "completed", "conclusion": "action_required"}
+    jobs = (
+        [Job({"id": 11, "status": "completed", "conclusion": "action_required"})]
+        if with_jobs
+        else []
+    )
+    failure = {"id": 20, "status": "completed", "conclusion": "startup_failure"}
+    evidence = Evidence(
+        parse_target(URL),
+        runs=[
+            Run(gate, [Attempt(1, gate, jobs)]),
+            Run(failure, [Attempt(1, failure, [])]),
+        ],
+    )
+    report = _report_for(evidence)
+    summary = report["summary"]
+    assert summary["attempt_count"] == 2
+    assert summary["failed_attempt_count"] == summary["failed_run_count"] == 1
+    assert summary["failed_runs_without_checks"] == 1
+    assert summary["failed_check_count"] == 0
+    assert summary["analysis_status"] == "incomplete"
+    assert (
+        report["runs"][0]["attempts"][0]["metadata"]["conclusion"] == "action_required"
+    )
+    assert "approval or policy blocks" in render_text(report)
+    if not with_jobs:
+        assert "action required. No jobs listed." in render_text(report)
+
+
 def test_empty_pr_separates_markdown_notes_from_next_steps():
     evidence = Evidence(
         parse_target("https://github.com/org/repo/pull/3"),
