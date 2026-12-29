@@ -17,8 +17,10 @@ from failmatrix.github import (
 )
 from failmatrix.grouping import FailureGroup, Grouping
 from failmatrix.security import REDACTED
+from failmatrix.workflows import local_workflow_calls
 
 BASELINE_LOG_BYTES = 4 * MAX_LOG_BYTES
+MAX_WORKFLOW_FILES = 10
 _SHA = re.compile(r"[0-9a-f]{40}", re.I)
 _CHECKOUT_COMMAND = re.compile(r'^\[command\].*?\bgit(?:\.exe)?["\x27]?\s+', re.I)
 _STEP_COMPATIBILITY = {
@@ -218,10 +220,50 @@ def attribute_failures(
     remaining = BASELINE_LOG_BYTES
 
     @cache
-    def blob(path: str, revision: str) -> tuple[str | None, str | None]:
+    def workflow_configuration(
+        path: str, revision: str
+    ) -> tuple[str | None, tuple[str, ...], str | None]:
         try:
-            return api.workflow_blob(repository, path, revision), None
-        except GitHubError as error:
+            file = api.workflow_file(repository, path, revision)
+            return file.sha, local_workflow_calls(file.text), None
+        except (GitHubError, ValueError) as error:
+            return None, (), str(error)
+
+    @cache
+    def verify_workflows(path: str, source: str) -> tuple[str | None, str | None]:
+        active: set[str] = set()
+        verified: dict[str, str] = {}
+
+        def visit(file_path: str) -> str:
+            if file_path in active:
+                raise ValueError("Local reusable workflows contain a cycle.")
+            if file_path in verified:
+                return verified[file_path]
+            if len(active) + len(verified) >= MAX_WORKFLOW_FILES:
+                raise ValueError("Workflow verification exceeded the file limit.")
+
+            before, _, before_error = workflow_configuration(file_path, sha)
+            after, calls, after_error = workflow_configuration(file_path, source)
+            if before is None or after is None:
+                raise ValueError(before_error or after_error or "Workflow unavailable.")
+            if before != after:
+                kind = (
+                    "Caller workflow"
+                    if file_path == path
+                    else "Local reusable workflow"
+                )
+                raise ValueError(f"{kind} changed between revisions.")
+
+            active.add(file_path)
+            for callee in calls:
+                visit(callee)
+            active.remove(file_path)
+            verified[file_path] = before
+            return before
+
+        try:
+            return visit(path), None
+        except ValueError as error:
             return None, str(error)
 
     @cache
@@ -388,18 +430,14 @@ def attribute_failures(
                 reasons.add("No matching base-branch push run at the exact base SHA.")
                 all_pass = False
                 continue
-            expected, pr_error = blob(path, source)
-            baseline_blob, base_error = blob(path, sha)
-            reasons.update(error for error in (pr_error, base_error) if error)
+            baseline_blob, workflow_error = verify_workflows(path, source)
+            if workflow_error:
+                reasons.add(workflow_error)
             passed = False
             blocked = False
             first_ref = len(refs)
             for baseline in relevant:
-                if (
-                    not expected
-                    or expected != baseline_blob
-                    or _workflow_path(baseline) != path
-                ):
+                if not baseline_blob or _workflow_path(baseline) != path:
                     refs.append(
                         reference(baseline, None, None, "incompatible_configuration")
                     )
