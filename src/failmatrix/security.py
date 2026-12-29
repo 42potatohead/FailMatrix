@@ -53,6 +53,10 @@ _SIGNED = re.compile(
 
 def clean_text(value: str) -> str:
     """Remove terminal escape sequences, controls, and invisible formatting."""
+    # Printable text has no escape initiators or control/format characters.
+    # Keep the original string, especially for repeated report field names.
+    if value.isprintable():
+        return value
     value = _ESCAPE.sub("", value).replace("\r\n", "\n").replace("\r", "")
     return "".join(
         char
@@ -89,18 +93,23 @@ class Redactor:
         value = _LABEL.sub(r"\1" + REDACTED, value)
         return _KNOWN_TOKEN.sub(REDACTED, value)
 
-    def data(self, value: Any) -> Any:
+    def data(self, value: Any, *, reuse_lists: bool = False) -> Any:
+        """Sanitize a tree. Only reuse lists in a private copy of the input."""
         if isinstance(value, str):
             return self.text(value)
         if isinstance(value, dict):
             return {
                 self.text(key): REDACTED
                 if _SECRET_KEY.fullmatch(key)
-                else self.data(item)
+                else self.data(item, reuse_lists=reuse_lists)
                 for key, item in value.items()
             }
+        if reuse_lists and isinstance(value, list):
+            for index, item in enumerate(value):
+                value[index] = self.data(item, reuse_lists=True)
+            return value
         if isinstance(value, (list, tuple)):
-            return [self.data(item) for item in value]
+            return [self.data(item, reuse_lists=reuse_lists) for item in value]
         return value
 
 
