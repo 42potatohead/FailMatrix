@@ -28,6 +28,7 @@ _TEST = re.compile(
     r"^(?:--- FAIL:\s+(\S+)|(?:FAIL|ERROR):\s+([^\s]+\s+\([^)]+\))|[●✕]\s+(.+))"
 )
 _FRAME = re.compile(r'^(?:\s+File ".+", line \d+|\s+at\s+\S.+)')
+_PYTHON_START = ("Traceback", 'File "')
 _PYTEST_FRAME = re.compile(r"^(\S+\.py):(\d+):(?:\s+in\s+(\S+)|\s*[\w.]*Error\b)")
 _NOISE = re.compile(
     r"^(?:##\[warning\]|::warning\b|warn(?:ing)?(?:\b|:)|npm warn\b|"
@@ -174,8 +175,10 @@ def failure_frame(trace: tuple[str, ...]) -> str:
     if not trace:
         return ""
     # Pytest frames are normalized to File lines without a traceback header.
-    if trace[0].startswith(("Traceback", 'File "')):
-        return trace[-1]
+    if trace[0].startswith(_PYTHON_START):
+        for frame in reversed(trace):
+            if frame.startswith('File "'):
+                return frame
     return trace[0]
 
 
@@ -301,6 +304,9 @@ def classify_log(
                     frame += f", in {function}"
             if len(trace) < 50:
                 trace.append(frame)
+            elif trace[0].startswith(_PYTHON_START) and frame.startswith('File "'):
+                # Keep the innermost Python frame even when the trace is capped.
+                trace[-1] = frame
             if finding and attach_frames:
                 finding = replace(finding, trace=tuple(trace))
             continue

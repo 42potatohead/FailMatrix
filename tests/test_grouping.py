@@ -103,6 +103,24 @@ def test_pytest_callers_group_by_the_failing_frame(node_id):
     assert all(item.test_id == node_id for item in group.occurrences)
 
 
+def test_trailing_javascript_frames_do_not_override_the_python_failure():
+    log = (
+        "tests/test_a.py:10: in test_helper\n"
+        "src/mod.py:42: in helper\n"
+        "E   AssertionError: expected 2\n"
+        "    at run (src/index.js:3:4)"
+    )
+    other = log.replace("index.js", "main.js")
+    vendored = log.replace("src/mod.py", "site-packages/mod.py")
+    run = workflow(
+        100, [failed_job(1, log), failed_job(2, other), failed_job(3, vendored)]
+    )
+    report, _ = group_failures(evidence(run))
+    (group,) = report.groups
+    assert [item.job_id for item in group.occurrences] == [1, 2]
+    assert [item.reason for item in report.ungrouped] == ["insufficient_evidence"]
+
+
 def test_internal_and_vendored_frames_do_not_support_grouping():
     logs = [
         "pkg/site-packages/mod.py:42: in helper\nE   AssertionError: expected 2",
