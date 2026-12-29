@@ -112,6 +112,8 @@ def test_terminal_report_explains_incomplete_analysis_and_next_steps(monkeypatch
     assert "observed pre-existing failure" in result.stdout
     assert "https://github.com/org/repo/actions/runs/9/job/19" in result.stdout
     assert "Review the linked base failure" in result.stdout
+    assert "source https://github.com/org/repo/actions/runs/10/job/11" in result.stdout
+    assert "· source ·" not in result.stdout
     assert "Job 12 logs unavailable" in result.stderr
     assert TOKEN not in result.output
     assert "\x1b" not in result.output and "\u202e" not in result.output
@@ -223,6 +225,28 @@ def test_json_formats_preserve_schema_and_redact_all_nested_evidence(monkeypatch
     assert verdict["recommended_next_step"].startswith("Review")
     assert verdict["baselines"][0]["excerpt"] == "Evidence contained [redacted]"
     assert report["runs"][0]["attempts"][0]["jobs"][0]["classification"]["fingerprint"]
+
+
+@pytest.mark.parametrize("markdown", [False, True])
+def test_failed_step_scope_is_local_to_the_job(monkeypatch, markdown):
+    fixture(monkeypatch)
+    result = CliRunner().invoke(cli.app, ["ingest", "--json", URL])
+    assert result.exit_code == 0
+    report = json.loads(result.stdout)
+    job = report["runs"][0]["attempts"][0]["jobs"][0]
+    assert job["log_scope"] == "job"
+    full = render_text(report, markdown=markdown)
+    assert "(downloaded)" in full
+    assert "failed step only" not in full
+
+    job["log_scope"] = "failed_step"
+    original = deepcopy(report)
+    text = render_text(report, markdown=markdown)
+    line = next(line for line in text.splitlines() if "Job 11" in line)
+    assert "(downloaded, failed step only)" in line
+    assert f"{URL}/job/11" in line
+    assert text.count("failed step only") == 1
+    assert report == original
 
 
 def test_invalid_format_does_not_echo_input():
