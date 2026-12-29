@@ -161,6 +161,16 @@ def test_direct_attempt_collects_linked_pr_and_only_selected_attempt():
     assert [a.number for a in evidence.runs[0].attempts] == [2]
 
 
+@pytest.mark.parametrize("attempts", [0, -1, True, False, "2", None, 1.5])
+def test_collect_rejects_invalid_run_attempt(attempts):
+    def handler(request):
+        assert request.url.path.endswith("/runs/10")
+        return response(run(attempts=attempts))
+
+    with pytest.raises(GitHubError, match="unexpected evidence metadata"):
+        collect(handler)
+
+
 @pytest.mark.parametrize(
     ("ending", "status", "text"),
     [

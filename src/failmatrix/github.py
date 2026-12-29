@@ -591,7 +591,9 @@ class GitHubClient:
         for metadata in runs:
             run = Run(metadata, [])
             evidence.runs.append(run)
-            latest = metadata["run_attempt"]
+            latest = metadata.get("run_attempt")
+            if not isinstance(latest, int) or isinstance(latest, bool) or latest < 1:
+                raise GitHubError("GitHub returned unexpected evidence metadata.")
             if target.attempt is not None and target.attempt > latest:
                 raise GitHubError("The requested workflow attempt does not exist.")
             if metadata["status"] != "completed":
