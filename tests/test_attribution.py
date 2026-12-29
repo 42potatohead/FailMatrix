@@ -209,9 +209,7 @@ def test_baseline_reasons_match_the_comparison_outcome():
         in matching.reasons
     )
 
-    differing, _ = exercise(
-        jobs=[metadata(200, "failure")], logs={200: LOG + " twice"}
-    )
+    differing, _ = exercise(jobs=[metadata(200, "failure")], logs={200: LOG + " twice"})
     assert differing.verdict == "inconclusive"
     assert differing.baselines[0].relation == "different_failure"
     assert "Baseline failure fingerprint differs." in differing.reasons
