@@ -103,7 +103,11 @@ and source links.
 
 **Attribution compares evidence at the exact PR base SHA.** FailMatrix looks
 for comparable workflow and job execution, including matching workflow files,
-runner labels, and steps. It reports four possible verdicts:
+runner labels, and steps. The caller and its local reusable workflows must
+have matching contents at both revisions. Verification is limited to ten files
+per caller chain, including the caller, with a 128 KiB limit per file.
+Unverifiable configuration, including external reusable workflows, cannot
+support a baseline verdict. FailMatrix reports four possible verdicts:
 
 - **Suspected PR regression:** Each affected execution has a comparable passing
   baseline and the collected evidence contains no conflicting candidate.
