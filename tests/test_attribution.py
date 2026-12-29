@@ -2,7 +2,7 @@ import httpx
 import pytest
 from report_fixture import workflow_payload
 
-from failmatrix.attribution import _fetches_refspec, attribute_failures
+from failmatrix.attribution import _fetches_refspec, _steps, attribute_failures
 from failmatrix.github import (
     Attempt,
     Evidence,
@@ -472,3 +472,8 @@ def test_baseline_reader_never_exceeds_request_budget():
         with pytest.raises(GitHubError, match="request budget"):
             client.baseline_runs("org/repo", "main", BASE)
     assert count == 1
+
+
+def test_boolean_step_number_is_rejected():
+    step = {"number": True, "name": "Test", "conclusion": "failure"}
+    assert not _steps(Job({"steps": [step]}))
