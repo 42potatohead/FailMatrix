@@ -559,7 +559,9 @@ class GitHubClient:
                 return bytes(data), "unsupported_content"
             return bytes(data), "downloaded"
 
-    def _job_log(self, root: str, job: Job, limit: int) -> tuple[bytes, str]:
+    def _job_log(
+        self, root: str, job: Job, remaining: int, notes: list[str]
+    ) -> tuple[bytes, str, int]:
         path = f"{root}/actions/jobs/{job.metadata['id']}"
         failed_steps = [
             item["number"]
@@ -568,34 +570,53 @@ class GitHubClient:
             and isinstance(item.get("number"), int)
             and item["number"] > 0
         ]
+        job_limit = min(MAX_LOG_BYTES, remaining)
         raw, status = self._log(
-            f"{path}/logs", limit, prefer_step=len(failed_steps) == 1
+            f"{path}/logs", job_limit, prefer_step=len(failed_steps) == 1
         )
+        downloaded = len(raw)
         if status == "use_failed_step":
             try:
                 raw, status = self._log(
-                    f"{path}/steps/{failed_steps[0]}/logs", limit, step=True
+                    f"{path}/steps/{failed_steps[0]}/logs", job_limit, step=True
                 )
             except GitHubError as error:
                 if error.status not in {400, 403, 404, 410}:
                     raise
             else:
                 job.log_scope = "failed_step"
-                return raw, status
-            return self._log(f"{path}/logs", limit)
+                return raw, status, len(raw)
+            raw, status = self._log(f"{path}/logs", job_limit)
+            return raw, status, len(raw)
         if status == "truncated" and len(failed_steps) == 1:
+            step_limit = min(MAX_LOG_BYTES, remaining - downloaded)
+            if step_limit <= 0:
+                return raw, status, downloaded
             try:
                 step_raw, step_status = self._log(
-                    f"{path}/steps/{failed_steps[0]}/logs", limit, step=True
+                    f"{path}/steps/{failed_steps[0]}/logs", step_limit, step=True
                 )
             except GitHubError as error:
-                if not error.partial and error.status not in {400, 403, 404, 410}:
-                    raise
-                return raw, status
-            if step_status in {"downloaded", "truncated"} and step_raw:
+                if error.partial:
+                    notes.append(
+                        f"Job {job.metadata['id']} failed-step log: "
+                        f"{self._redactor.text(str(error))}"
+                    )
+                return raw, status, downloaded
+            downloaded += len(step_raw)
+            usable = (step_status == "downloaded" and bool(step_raw)) or (
+                step_status == "truncated" and b"\n" in step_raw
+            )
+            if usable:
                 job.log_scope = "failed_step"
-                return step_raw, step_status
-        return raw, status
+                return step_raw, step_status, downloaded
+            if step_status in {"timed_out", "interrupted"}:
+                notes.append(
+                    f"Job {job.metadata['id']} failed-step log: "
+                    f"GitHub failed-step log download was "
+                    f"{step_status.replace('_', ' ')}."
+                )
+        return raw, status, downloaded
 
     def collect(self, target: Target) -> Evidence:
         try:
@@ -679,8 +700,8 @@ class GitHubClient:
                         job.log_status = "budget_exhausted"
                         continue
                     try:
-                        raw, job.log_status = self._job_log(
-                            root, job, min(MAX_LOG_BYTES, remaining)
+                        raw, job.log_status, downloaded = self._job_log(
+                            root, job, remaining, evidence.notes
                         )
                     except GitHubError as error:
                         if not error.partial and error.status not in {
@@ -693,7 +714,7 @@ class GitHubClient:
                         job.log_status = "unavailable"
                         evidence.notes.append(f"Job {item['id']}: {error}")
                         continue
-                    remaining -= len(raw)
+                    remaining -= downloaded
                     job.log = self.log_text(raw, job.log_status)
         return evidence
 
