@@ -205,6 +205,27 @@ def test_diagnostic_fingerprints_normalize_path_separators_and_line_offsets():
         == r"src\main.ts(12,4): error TS2322: Type 'string' is not assignable"
     )
 
+    win_drive_paren = classify_log(
+        r"C:\repo\src\main.ts(12,4): error TS2322: Type 'string' is not assignable",
+        "downloaded",
+    )
+    win_drive_colon = classify_log(
+        "C:/repo/src/main.ts:28:10: error TS2322: Type 'string' is not assignable",
+        "downloaded",
+    )
+    assert win_drive_paren.category == "typecheck"
+    assert win_drive_paren.fingerprint == win_drive_colon.fingerprint
+    assert (
+        win_drive_paren.message
+        == r"C:\repo\src\main.ts(12,4): error TS2322: Type 'string' is not assignable"
+    )
+
+    call_a = classify_log("test_api.Client(7) returned HTTP 403", "downloaded")
+    call_b = classify_log("test_api.Client(8) returned HTTP 403", "downloaded")
+    assert call_a.category == "permission" and call_b.category == "permission"
+    assert call_a.fingerprint is not None and call_b.fingerprint is not None
+    assert call_a.fingerprint != call_b.fingerprint
+
     distinct_file = classify_log(
         "pkg/other.py:19: error: Incompatible types [assignment]", "downloaded"
     )
