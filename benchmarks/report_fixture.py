@@ -1,5 +1,7 @@
 """Shared deterministic PR-to-report cases for tests and release benchmarks."""
 
+import base64
+import hashlib
 import json
 import os
 from unittest.mock import patch
@@ -75,6 +77,17 @@ def _ingest(handler, *args):
     return result.stdout
 
 
+def workflow_payload(text="jobs: {tests: {runs-on: ubuntu-latest}}"):
+    raw = text.encode()
+    header = f"blob {len(raw)}\0".encode("ascii")
+    return {
+        "type": "file",
+        "sha": hashlib.sha1(header + raw, usedforsecurity=False).hexdigest(),
+        "encoding": "base64",
+        "content": base64.b64encode(raw).decode("ascii"),
+    }
+
+
 def run_case(jobs_per_workflow=2, output_format="json"):
     """Run the CLI in process with synthetic HTTP responses."""
     requests = 0
@@ -127,7 +140,7 @@ def run_case(jobs_per_workflow=2, output_format="json"):
             )
         if path.startswith(f"{ROOT}/contents/"):
             assert request.url.params["ref"] in {BASE, MERGE}
-            return httpx.Response(200, json={"type": "file", "sha": "a" * 40})
+            return httpx.Response(200, json=workflow_payload())
         if path.endswith("/attempts/1/jobs"):
             run_id = int(path.split("/")[-4])
             jobs = [_job(run_id, index) for index in range(jobs_per_workflow)]
