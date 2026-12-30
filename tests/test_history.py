@@ -289,6 +289,26 @@ def test_conflicting_revision_rolls_back_batch_and_backup_restores(tmp_path):
     assert not select(backup, "PRAGMA foreign_key_check")
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--repo", REPO.slug],
+        ["prune", "--before", "2027-01-01", "--dry-run"],
+        ["prune", "--before", "2027-01-01", "--confirm"],
+        ["forget", REPO.slug, "--confirm"],
+        ["forget", "--repo-id", "123", "--confirm"],
+    ],
+)
+def test_cli_missing_history_reports_initialization_hint(tmp_path, args):
+    path = tmp_path / "missing.sqlite"
+    result = CliRunner().invoke(cli.app, ["history", "--db", str(path), *args])
+    assert result.exit_code == 1
+    assert result.stderr == (
+        "History: Run history init or ingest --save-history first.\n"
+    )
+    assert not path.exists()
+
+
 def test_cli_routes_filters_and_subcommands_without_implicit_storage(
     tmp_path, monkeypatch
 ):
