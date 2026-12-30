@@ -117,6 +117,12 @@ Attribution: suspected PR regression
 
 ## How to read the results
 
+On `main`, reports can show additional diagnoses from the same job when
+distinct tests, source diagnostics, or exception traces support them. JSON
+retains the primary classification and adds `additional_diagnoses` and
+`diagnoses_limited`. Grouping and PR attribution still use the primary
+diagnosis. Evidence limits can leave additional failures undiscovered.
+
 **Grouping uses exact fingerprints.** A fingerprint combines normalized
 diagnostic evidence such as the category, test identifier, error message, and
 source location. Complete, supported evidence can group across jobs, platforms,
