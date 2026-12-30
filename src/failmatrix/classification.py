@@ -161,82 +161,21 @@ _COLON_DIAG = re.compile(r":\d+:\d+:")
 _TS_CODE = re.compile(r"\bTS\d{4}\b", re.I)
 # Strict superset of lowercase literals across _EXCEPTION, _RULES, and _GENERIC
 # so ordinary informational lines can be skipped with fast C substring checks.
-_CLASSIFY_LITERALS = (
-    "error",
-    "exception",
-    "fail",
-    "fatal",
-    "assert",
-    "429",
-    "toomanyrequests:",
-    "rate limit",
-    "capacity",
-    "denied",
-    "permitted",
-    "eacces",
-    "http 401",
-    "http 403",
-    "memory",
-    "oomkilled",
-    "enomem",
-    "enospc",
-    "no space",
-    "timed out",
-    "timeout",
-    "deadline exceeded",
-    "time limit",
-    "connection",
-    "resolve",
-    "name resolution",
-    "econn",
-    "enotfound",
-    "eai_again",
-    "unreachable",
-    "certificate verify",
-    "no matching distribution",
-    "version that satisfies",
-    "resolutionimpossible",
-    "unsatisfiable",
-    "cannot find module",
-    "err_module_not_found",
-    "eresolve",
-    "incompatible type",
-    "not assignable",
-    "arg-type",
-    "assignment",
-    "return-value",
-    "call-arg",
-    "union-attr",
-    "attr-defined",
-    "override",
-    "operator",
-    "name-defined",
-    "valid-type",
-    "import-not-found",
-    "ruff",
-    "flake8",
-    "eslint",
-    "pylint",
-    "found ",
-    "reformat",
-    "invalid ",
-    "unknown ",
-    "configuration",
-    "unrecognized arguments",
-    "yaml",
-    "missing required",
-    "compilation",
-    "undefined reference",
-    "linker command",
-    "could not compile",
-    "title ",
-    "policy ",
-    "gh013:",
-    "cla ",
-    "contributor license",
-    "ruleset",
-    "regression",
-    "threshold",
+_CLASSIFY_LITERALS = tuple(
+    (
+        "error|exception|fail|fatal|assert|429|toomanyrequests:|rate limit|capacity"
+        "|denied|permitted|eacces|http 401|http 403|memory|oomkilled|enomem|enospc"
+        "|no space|timed out|timeout|deadline exceeded|time limit|connection|resolve"
+        "|econn|enotfound|eai_again|unreachable|certificate verify"
+        "|no matching distribution|version that satisfies|resolutionimpossible"
+        "|unsatisfiable|cannot find module|err_module_not_found|eresolve"
+        "|incompatible type|not assignable|arg-type|assignment|return-value|call-arg"
+        "|union-attr|attr-defined|override|operator|name-defined|valid-type"
+        "|import-not-found|found |reformat|invalid |unknown |configuration"
+        "|unrecognized arguments|yaml|missing required|compilation|undefined reference"
+        "|linker command|could not compile|title |policy |gh013:|cla "
+        "|contributor license|ruleset|regression|threshold"
+    ).split("|")
 )
 _SUPPORTED = {"downloaded", "truncated", "timed_out", "interrupted"}
 
@@ -461,9 +400,7 @@ def classify_log(
         if cleanup:
             continue
         marked_error = first in "#:" and line.startswith(("##[error]", "::error"))
-        is_traceback = first == "T" and line.startswith(
-            "Traceback (most recent call last):"
-        )
+        is_traceback = line.startswith("Traceback (most recent call last):")
         if (
             not marked_error
             and not attach_frames
@@ -473,11 +410,7 @@ def classify_log(
             and not (content and content[0].isspace() and _FRAME.match(content))
         ):
             low = line.lower()
-            matched_hint = False
-            for lit in active_literals:
-                if lit in low:
-                    matched_hint = True
-                    break
+            matched_hint = any(lit in low for lit in active_literals)
             if not matched_hint:
                 if check_colon_diag and ":" in line and _COLON_DIAG.search(line):
                     matched_hint = True
@@ -492,18 +425,18 @@ def classify_log(
             line = _ERROR_MARKER.sub("", line)
             if not line or _NOISE.match(_ERROR_PREFIX.sub("", line)):
                 continue
-            first = line[0]
+            is_traceback = line.startswith("Traceback (most recent call last):")
         elif line[:6].lower() == "error:" and _NOISE.match(_ERROR_PREFIX.sub("", line)):
             continue
 
-        summary = _PYTEST.match(line) if first in "FE" else None
-        confirmed = _CONSISTENT.match(line) if first == "F" else None
+        summary = _PYTEST.match(line)
+        confirmed = _CONSISTENT.match(line)
         if confirmed:
             if confirmed[1] not in confirmed_ids:
                 confirmed_ids.append(confirmed[1])
             continue
-        test = _TEST.match(line) if first in "-FE●✕" else None
-        section = _UNDERSCORES.match(line) if first == "_" else None
+        test = _TEST.match(line)
+        section = _UNDERSCORES.match(line)
         if section and section[1].startswith(("test", "Test")):
             test_id = section[1]
             trace = []
@@ -520,7 +453,7 @@ def classify_log(
             if test_id not in step_ids:
                 step_ids.append(test_id)
             trace = []
-        if first == "T" and line.startswith("Traceback (most recent call last):"):
+        if is_traceback:
             trace = [line]
             continue
         pytest_frame = _PYTEST_FRAME.match(line) if ".py:" in line else None
@@ -539,7 +472,7 @@ def classify_log(
             if finding and attach_frames:
                 finding = replace(finding, trace=tuple(trace))
             continue
-        if first == ">" and line[1:].lstrip().startswith("assert "):
+        if line.startswith(">") and line[1:].lstrip().startswith("assert "):
             source_assertion = line[1:].lstrip()
             continue
         attach_frames = False

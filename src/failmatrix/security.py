@@ -13,7 +13,6 @@ _ESCAPE = re.compile(
     r"|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
     r"|\x1b[ -/]*[@-Z\\-_]"
 )
-_NON_CLEAN_ASCII = re.compile(r"[^\t\n\x20-\x7e]")
 _NON_CLEAN_ASCII_RUN = re.compile(r"[^\t\n\x20-\x7e]+")
 _CONTROL_ASCII = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _PRIVATE_KEY = re.compile(
@@ -34,51 +33,29 @@ _KNOWN_TOKEN = re.compile(
 _AUTH = re.compile(r"(?i)\b(Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]+")
 _USERINFO = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://)[^/\s?#]+@")
 _URL = re.compile(r"https?://[^\s<>\"']+", re.I)
-_SECRET_NAME = (
-    r"(?:[A-Za-z0-9]+[-_])*"
-    r"(?:password|passwd|token|secret|credential|credentials|api[-_]?key|private[-_]?key"
-    r"|authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|client[-_]?secret"
-    r"|access[-_]?key(?:[-_]?id)?|connection[-_]?string)"
+_SECRET_WORDS = (
+    "password|passwd|token|secret|credential|credentials|api[-_]?key|private[-_]?key"
+    "|authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|client[-_]?secret"
+    "|access[-_]?key(?:[-_]?id)?|connection[-_]?string"
 )
-_SECRET_KEYWORDS = (
-    "password",
-    "passwd",
-    "token",
-    "secret",
-    "credential",
-    "api_key",
-    "api-key",
-    "apikey",
-    "private_key",
-    "private-key",
-    "privatekey",
-    "authorization",
-    "cookie",
-    "access_key",
-    "access-key",
-    "accesskey",
-    "connection_string",
-    "connection-string",
-    "connectionstring",
-)
-_KNOWN_TOKEN_PREFIXES = (
-    "ghp_",
-    "gho_",
-    "ghu_",
-    "ghs_",
-    "ghr_",
-    "github_pat_",
-    "xox",
-    "AKIA",
-    "ASIA",
-    "sk_live_",
-    "sk_test_",
-    "AIza",
-    "npm_",
-    "hf_",
-    "eyJ",
-    "pypi-AgE",
-    "glpat-",
+_SECRET_NAME = rf"(?:[A-Za-z0-9]+[-_])*(?:{_SECRET_WORDS})"
+
+
+def _secret_keywords(words: str) -> tuple[str, ...]:
+    expanded = {
+        re.sub(r"\(\?:.*", "", word).replace("[-_]?", sep)
+        for word in words.split("|")
+        for sep in (("_", "-", "") if "[-_]?" in word else ("",))
+    }
+    return tuple(
+        sorted(k for k in expanded if not any(o != k and o in k for o in expanded))
+    )
+
+
+_SECRET_KEYWORDS = _secret_keywords(_SECRET_WORDS)
+_KNOWN_TOKEN_PREFIXES = tuple(
+    "ghp_ gho_ ghu_ ghs_ ghr_ github_pat_ xox AKIA ASIA sk_live_ sk_test_ AIza "
+    "npm_ hf_ eyJ pypi-AgE glpat-".split()
 )
 _LABEL = re.compile(
     rf"(?i)(?<![\w-])((?:[\"']?{_SECRET_NAME}[\"']?)\s*[:=][ \t]*)"
@@ -128,7 +105,7 @@ def clean_text(value: str) -> str:
     """Remove terminal escape sequences, controls, and invisible formatting."""
     # Printable ASCII (plus tab/newline) has no escape initiators, CR, or
     # control/format/surrogate characters; return unchanged at C speed.
-    if not _NON_CLEAN_ASCII.search(value):
+    if not _NON_CLEAN_ASCII_RUN.search(value):
         return value
     if "\x1b" in value or not value.isascii():
         value = _ESCAPE.sub("", value)
@@ -155,10 +132,9 @@ def _redact_label_lines(
     parts = value.split("\n")
     changed = False
     for index, line in enumerate(parts):
-        if not line:
-            continue
-        if (not is_ascii and not line.isascii()) or (
-            keywords and any(keyword in line.lower() for keyword in keywords)
+        if line and (
+            (not is_ascii and not line.isascii())
+            or (keywords and any(keyword in line.lower() for keyword in keywords))
         ):
             redacted = _LABEL.sub(r"\1" + REDACTED, line)
             if redacted != line:
@@ -193,9 +169,7 @@ class Redactor:
         active_secret_kws = tuple(
             keyword for keyword in _SECRET_KEYWORDS if keyword in lower
         )
-        if (not is_ascii) or (
-            active_secret_kws and ("authorization" in lower or "cookie" in lower)
-        ):
+        if not is_ascii or "authorization" in lower or "cookie" in lower:
             value = _HEADER.sub(r"\1" + REDACTED, value)
         if not is_ascii or "bearer" in lower or "basic" in lower:
             value = _AUTH.sub(r"\1 " + REDACTED, value)
