@@ -217,6 +217,13 @@ def test_redactor_skips_same_token_recheck_but_redacts_new_or_unredacted_text():
     assert "tok-two" not in r_other.text(with_second)
 
 
+def test_redactor_handles_long_keyword_free_line_with_label_elsewhere():
+    long_line = "a" * (512 * 1024)
+    raw = f"{long_line}\npassword=super-secret-value\n"
+    redacted = Redactor().text(raw)
+    assert redacted == f"{long_line}\npassword=[redacted]\n"
+
+
 def test_invalid_baseline_list_returns_safe_error():
     def handler(_):
         return httpx.Response(200, json={"workflow_runs": "private-payload"})

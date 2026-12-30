@@ -72,11 +72,6 @@ _KNOWN_TOKEN_PREFIXES = (
     "AIza",
     "eyJ",
 )
-_LABEL_LINE = re.compile(
-    r"[^\r\n]*(?:password|passwd|token|secret|credential|api[-_]?key|private[-_]?key"
-    r"|authorization|cookie|access[-_]?key|connection[-_]?string)[^\r\n]*",
-    re.I,
-)
 _LABEL = re.compile(
     rf"(?i)(?<![\w-])((?:[\"']?{_SECRET_NAME}[\"']?)\s*[:=][ \t]*)"
     r"[^\r\n]+"
@@ -144,8 +139,21 @@ def _signed_url(match: re.Match[str]) -> str:
     return url
 
 
-def _redact_label_line(match: re.Match[str]) -> str:
-    return _LABEL.sub(r"\1" + REDACTED, match.group(0))
+def _redact_label_lines(value: str, keywords: tuple[str, ...]) -> str:
+    if "\n" not in value:
+        return _LABEL.sub(r"\1" + REDACTED, value)
+    parts = value.split("\n")
+    changed = False
+    for index, line in enumerate(parts):
+        if not line:
+            continue
+        low = line.lower()
+        if any(keyword in low for keyword in keywords):
+            redacted = _LABEL.sub(r"\1" + REDACTED, line)
+            if redacted != line:
+                parts[index] = redacted
+                changed = True
+    return "\n".join(parts) if changed else value
 
 
 class Redactor:
@@ -170,15 +178,17 @@ class Redactor:
             if "@" in value:
                 value = _USERINFO.sub(r"\1" + REDACTED + "@", value)
         lower = value.lower()
-        has_secret_kw = any(keyword in lower for keyword in _SECRET_KEYWORDS)
-        if has_secret_kw and ("authorization" in lower or "cookie" in lower):
+        active_secret_kws = tuple(
+            keyword for keyword in _SECRET_KEYWORDS if keyword in lower
+        )
+        if active_secret_kws and ("authorization" in lower or "cookie" in lower):
             value = _HEADER.sub(r"\1" + REDACTED, value)
         if "bearer" in lower or "basic" in lower:
             value = _AUTH.sub(r"\1 " + REDACTED, value)
-        if has_secret_kw:
+        if active_secret_kws:
             if _SECRET_BLOCK_HINT.search(value):
                 value = _SECRET_BLOCK.sub(r"\1" + REDACTED, value)
-            value = _LABEL_LINE.sub(_redact_label_line, value)
+            value = _redact_label_lines(value, active_secret_kws)
         if any(prefix in value for prefix in _KNOWN_TOKEN_PREFIXES):
             value = _KNOWN_TOKEN.sub(REDACTED, value)
         if len(value) >= _TAG_MIN_LEN:
