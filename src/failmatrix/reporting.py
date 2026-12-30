@@ -66,6 +66,7 @@ def build_report(
     action_required = False
     for run in payload["runs"]:
         latest = run["metadata"].get("run_attempt", 1)
+        latest_failed = False
         latest_has_failed_check = False
         action_required |= run["metadata"].get("conclusion") == "action_required"
         attempts += len(run["attempts"])
@@ -75,6 +76,9 @@ def build_report(
             action_required |= outcome == "action_required"
             if outcome in FAILED:
                 failed_attempts += 1
+                # A direct link can omit the latest attempt and all its jobs.
+                if attempt["number"] == latest:
+                    latest_failed = True
             # Keep blocked attempts visible in the existing JSON detail list.
             if not attempt["jobs"] and outcome in NON_PASSING_WORKFLOW:
                 run_id = run["metadata"]["id"]
@@ -96,7 +100,7 @@ def build_report(
                         latest_has_failed_check = True
                     job["classification"] = asdict(result)
                     log_counts[result.evidence_status] += 1
-        if run["metadata"].get("conclusion") in FAILED and not latest_has_failed_check:
+        if latest_failed and not latest_has_failed_check:
             failed_runs_without_checks += 1
     verdicts = payload["attribution"]["verdicts"]
     groups_by_id = {group.group_id: group for group in grouping.groups}
