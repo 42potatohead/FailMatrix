@@ -28,6 +28,7 @@ _TEST = re.compile(
     r"^(?:--- FAIL:\s+(\S+)|(?:FAIL|ERROR):\s+([^\s]+\s+\([^)]+\))|[●✕]\s+(.+))"
 )
 _FRAME = re.compile(r'^(?:\s+File ".+", line \d+|\s+at\s+\S.+)')
+_PYTHON_START = ("Traceback", 'File "')
 _PYTEST_FRAME = re.compile(r"^(\S+\.py):(\d+):(?:\s+in\s+(\S+)|\s*[\w.]*Error\b)")
 _NOISE = re.compile(
     r"^(?:##\[warning\]|::warning\b|warn(?:ing)?(?:\b|:)|npm warn\b|"
@@ -35,10 +36,15 @@ _NOISE = re.compile(
     r"process completed with exit code\b|the process .+ failed with exit code\b|"
     r"command (?:failed|exited) with (?:exit code|status)\b|"
     r"error: test failed, to rerun\b|"
+    r"INFO: Build completed, \d+ tests? FAILED, \d+ total actions?\b|"
     r"##\[error\]finishing:|no test coverage found\b|"
     r"pip's dependency resolver does not currently take into account|"
     r"\[OSDC\] Step script exited with code\b)",
     re.IGNORECASE,
+)
+_CONTAINER_WRAPPER = (
+    "Executing the custom container implementation failed. "
+    "Please contact your self hosted runner administrator."
 )
 _DIAGNOSTIC_WARNING = re.compile(r"^\S+:\d+(?::\d+)?:\s*warning\b", re.I)
 _RULES = tuple(
@@ -58,6 +64,16 @@ _RULES = tuple(
             r"(?:s)? (?:detected|exceeded)\b"
             r"|\b(?:benchmark|latency|throughput)\b.*\bexceeds? (?:the )?"
             r"(?:allowed |regression )?threshold\b",
+        ),
+        (
+            # GitHub sends 403 for a rate limit too, so this goes before permission.
+            # A test that asserts one, and a retry of one, is no such failure.
+            "network",
+            r"^(?!.*\b(?:AssertionError|assert(?:ion)?|retrying|retry in|will retry)\b)"
+            r".*(?:\bHTTP (?:Error )?429\b|\breturned error: 429\b"
+            r"|\b429:? (?:Client Error: )?Too Many Requests\b|\btoomanyrequests:"
+            r"|\brate limit (?:already |of \d+ still )?exceeded\b"
+            r"|\bexceeded a secondary rate limit\b)",
         ),
         (
             "permission",
@@ -99,7 +115,7 @@ _RULES = tuple(
         (
             "lint",
             r"\b(?:ruff|flake8|eslint|pylint)\b.*(?:error|found|failed)"
-            r"|^Found \d+ errors?\.$|would reformat|would be reformatted"
+            r"|^Lint failed!$|^Found \d+ errors?\.$|would reformat|would be reformatted"
             r"|^[\w./\\-]+:\d+:\d+:\s+[A-Z]{1,4}\d{2,4}\s+\S"
             r"|^\S.*:\d+(?::\d+)?\s+error\s+.+\s+(?:@[\w-]+/)?[\w-]+/[\w-]+$",
         ),
@@ -123,6 +139,15 @@ _RULES = tuple(
             r"\bAssertionError\b|assertion (?:failed|error)|\btests? failed\b"
             r"|^FAIL\s+\S.*\.(?:test|spec)\.\w+",
         ),
+        # After "test", so that an assertion about one of these stays a test failure.
+        ("permission", r"\bHTTP Error (?:401|403)\b"),
+        (
+            "resource",
+            r"\bInsufficient(?:Instance|Host)?Capacity\b"
+            r"|\bno capacity for (?:the )?instance types?\b"
+            r"|^(?:error:\s*)?failed to (?:launch|provision) (?:the )?runner\b",
+        ),
+        ("build", r"^sphinx\.errors\.\w+(?::|$)"),
     )
 )
 _GENERIC = re.compile(
@@ -142,6 +167,10 @@ _CLASSIFY_LITERALS = (
     "fail",
     "fatal",
     "assert",
+    "429",
+    "toomanyrequests:",
+    "rate limit",
+    "capacity",
     "denied",
     "permitted",
     "eacces",
@@ -213,6 +242,20 @@ _SUPPORTED = {"downloaded", "truncated", "timed_out", "interrupted"}
 
 
 @dataclass(frozen=True)
+class Diagnosis:
+    category: str
+    message: str
+    test_id: str | None
+    exception_type: str | None
+    stack_trace: tuple[str, ...]
+    failed_step: str | None
+    fingerprint: str
+
+
+_MAX_DIAGNOSES = 16
+
+
+@dataclass(frozen=True)
 class Classification:
     evidence_status: str
     category: str | None = None
@@ -223,6 +266,8 @@ class Classification:
     failed_step: str | None = None
     fingerprint: str | None = None
     primary_test_id: str | None = None
+    additional_diagnoses: tuple[Diagnosis, ...] = ()
+    diagnoses_limited: bool = False
 
 
 @dataclass(frozen=True)
@@ -250,15 +295,22 @@ def _normalize(message: str) -> str:
     return " ".join(message.split())
 
 
+def failure_frame(trace: tuple[str, ...]) -> str:
+    """Python lists the innermost frame last, JavaScript lists it first."""
+    if not trace:
+        return ""
+    # Pytest frames are normalized to File lines without a traceback header.
+    if trace[0].startswith(_PYTHON_START):
+        for frame in reversed(trace):
+            if frame.startswith('File "'):
+                return frame
+    return trace[0]
+
+
 def _fingerprint(finding: _Finding, test_id: str | None) -> str:
     message = _normalize(finding.message)
     site = ""
-    if finding.trace:
-        frame = (
-            finding.trace[-1]
-            if finding.trace[0].startswith("Traceback")
-            else finding.trace[0]
-        )
+    if frame := failure_frame(finding.trace):
         site = _RUNNER_PATH.sub("", frame.strip()).replace("\\", "/")
         site = re.sub(r'(?<=File ")[^"]*?/(?:site|dist)-packages/', "", site)
         site = re.sub(r", line \d+|(?<=\w):\d+:\d+(?=\)|$)", "", site)
@@ -278,6 +330,7 @@ def classify_log(
     failed_step: str | None = None,
     *,
     failed_step_only: bool = False,
+    include_additional: bool = False,
 ) -> Classification:
     """Classify the strongest observed failure and retain evidence provenance."""
     if log_status not in _SUPPORTED or not log:
@@ -289,9 +342,56 @@ def classify_log(
         lines = lines[:-1]
 
     finding = None
+    diagnoses: dict[tuple[str, str | None, str | None, str, str], Diagnosis] = {}
+    diagnoses_limited = False
+
+    def record(candidate: _Finding) -> None:
+        nonlocal diagnoses_limited
+        test = candidate.test_id
+        if (
+            candidate.strength < 3 and not (candidate.exception and candidate.trace)
+        ) or not (
+            (test and "::" in test)
+            or _LOCATION.match(candidate.message)
+            or (candidate.exception and failure_frame(candidate.trace))
+        ):
+            return
+        if len(candidate.message) > 2048 or (test and len(test) > 512):
+            diagnoses_limited = True
+            return
+        digest = _fingerprint(candidate, test)
+        # A repeated short summary may omit the frame from the detailed failure.
+        # Keep separate anchored frames when both records supply them.
+        identity = (
+            candidate.category,
+            test,
+            candidate.exception,
+            _normalize(candidate.message),
+        )
+        key = (*identity, digest if candidate.trace else "")
+        if key in diagnoses:
+            return
+        summary_key = (*identity, "")
+        if candidate.trace:
+            diagnoses.pop(summary_key, None)
+        elif any(item[:4] == identity for item in diagnoses):
+            return
+        if len(diagnoses) >= _MAX_DIAGNOSES:
+            diagnoses_limited = True
+            return
+        diagnoses[key] = Diagnosis(
+            candidate.category,
+            candidate.message,
+            test,
+            candidate.exception,
+            tuple(frame[:512] for frame in candidate.trace[-8:]),
+            failed_step if failed_step_only else candidate.step,
+            digest,
+        )
+
     test_ids: list[str] = []
     step = None
-    group_depth = 0
+    preamble_depth = 0  # Groups open since a runner step header, that one included.
     step_ids: list[str] = []
     confirmed_ids: list[str] = []
     finding_ids: list[str] = []
@@ -330,15 +430,21 @@ def classify_log(
             continue
         first = line[0]
         if first in "#:":
-            if line in {"##[endgroup]", "::endgroup::"}:
-                group_depth = max(0, group_depth - 1)
+            if line == "::endgroup::" or line.startswith("::group::"):
                 continue
-            if line.startswith(("##[group]", "::group::")):
-                runner_header = group_depth == 0 and line.startswith("##[group]")
-                group_depth += 1
+            if line == "##[endgroup]":
+                preamble_depth = max(0, preamble_depth - 1)
+                continue
+            if line.startswith("##[group]"):
                 label = line.removeprefix("##[group]").strip()
-                if runner_header and label.lower().startswith(("run ", "post ")):
-                    # The runner closes its command preamble before step output.
+                runner_header = preamble_depth == 0 and label.lower().startswith(
+                    ("run ", "post ")
+                )
+                if runner_header or preamble_depth:
+                    # The runner closes its command preamble before step output. A group
+                    # of the step itself isn't counted, since a step can leave it open.
+                    preamble_depth += 1
+                if runner_header:
                     # Keep the label until the next runner step header.
                     step = label
                     step_ids = []
@@ -427,6 +533,9 @@ def classify_log(
                     frame += f", in {function}"
             if len(trace) < 50:
                 trace.append(frame)
+            elif trace[0].startswith(_PYTHON_START) and frame.startswith('File "'):
+                # Keep the innermost Python frame even when the trace is capped.
+                trace[-1] = frame
             if finding and attach_frames:
                 finding = replace(finding, trace=tuple(trace))
             continue
@@ -455,6 +564,9 @@ def classify_log(
             continue
 
         strength = 1 if category == "unknown" else 3
+        if message == _CONTAINER_WRAPPER:
+            # Keep the runner's generic error only when the step has no better detail.
+            strength = 0
         if summary:
             strength = (
                 4 if summary[2] and (not exception or exception["message"]) else 2
@@ -465,6 +577,9 @@ def classify_log(
             # Pytest can print source assertions as context for another error.
             strength = 2
         elif exception and not exception["message"]:
+            strength = 2
+        elif category == "test" and exception and not test_id and step_ids:
+            # An unscoped assertion after a summary cannot outrank the named test.
             strength = 2
         if test and not exception:
             strength = 2
@@ -481,6 +596,12 @@ def classify_log(
             else (),
             strength,
         )
+        if include_additional:
+            record(candidate)
+        if summary:
+            # A pytest summary identifies this line, not a new failure section.
+            test_id = None
+            source_assertion = None
         if finding is None or (
             not failed_step_only and matches_failed_step(candidate.step),
             candidate.strength,
@@ -527,6 +648,19 @@ def classify_log(
             if failed_step_only or matches_failed_step(finding.step)
             else None
         )
+    fingerprint = _fingerprint(finding, primary_test)
+    additional = tuple(
+        diagnosis
+        for diagnosis in diagnoses.values()
+        if diagnosis.fingerprint != fingerprint
+        and not (
+            diagnosis.test_id == primary_test
+            and diagnosis.category == finding.category
+            and diagnosis.exception_type == finding.exception
+            and _normalize(diagnosis.message) == _normalize(finding.message)
+            and (not diagnosis.stack_trace or not finding.trace)
+        )
+    )
     return Classification(
         log_status,
         finding.category,
@@ -535,6 +669,8 @@ def classify_log(
         finding.exception,
         finding.trace,
         evidence_step,
-        _fingerprint(finding, primary_test),
+        fingerprint,
         primary_test,
+        additional,
+        diagnoses_limited,
     )

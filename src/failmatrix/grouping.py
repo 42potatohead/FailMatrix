@@ -5,8 +5,8 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from failmatrix.classification import Classification, classify_log
-from failmatrix.github import FAILED, Evidence, Job
+from failmatrix.classification import Classification, classify_log, failure_frame
+from failmatrix.github import FAILED, Evidence, Job, is_int
 from failmatrix.security import REDACTED
 
 _SHA = re.compile(r"[0-9a-f]{40}", re.IGNORECASE)
@@ -14,6 +14,8 @@ _SOURCE_DIAGNOSTIC = re.compile(r"^(?:[A-Za-z]:)?[\w./\\-]+\.\w+(?::\d+|\(\d+,\d
 _PYTHON_FILE = re.compile(r'^File "([^"]+)", line \d+')
 _JS_FILE = re.compile(r"([^\s(]+\.[\w]+):\d+:\d+\)?$")
 _SUMMARY_ONLY = re.compile(r"^(?:--- FAIL:|FAIL(?:ED)?:?|ERROR\s+\S+::|[●✕])(?:\s|$)")
+_BAZEL_TARGET = re.compile(r"//[^:\s]*:[^:\s]+ \([^)]+\)")
+_UNITTEST_CASE = re.compile(r"\S+ \([\w.]+\)")
 JobKey = tuple[int, int, int]
 
 
@@ -74,7 +76,7 @@ def _sha(value: object) -> str | None:
     return value.lower() if isinstance(value, str) and _SHA.fullmatch(value) else None
 
 
-def _classify_job(job: Job) -> Classification:
+def classify_job(job: Job) -> Classification:
     step = next(
         (
             item["name"]
@@ -88,12 +90,13 @@ def _classify_job(job: Job) -> Classification:
         job.log_status,
         step,
         failed_step_only=job.log_scope == "failed_step",
+        include_additional=True,
     )
 
 
 def _supported(classification: Classification) -> bool:
     message = classification.message
-    if not message or _SUMMARY_ONLY.match(message):
+    if not message:
         return False
     if any(
         REDACTED in value
@@ -107,19 +110,17 @@ def _supported(classification: Classification) -> bool:
         return False
 
     test_id = classification.primary_test_id or ""
-    if "::" in test_id or re.fullmatch(r"\S+ \([\w.]+\)", test_id):
+    if _SUMMARY_ONLY.match(message):
+        # A Bazel FAIL line identifies both the target and its outcome.
+        return message == f"FAIL: {test_id}" and bool(_BAZEL_TARGET.fullmatch(test_id))
+    pattern = _BAZEL_TARGET if test_id.startswith("//") else _UNITTEST_CASE
+    if "::" in test_id or pattern.fullmatch(test_id):
         return True
     if _SOURCE_DIAGNOSTIC.match(message):
         return True
 
-    trace = classification.stack_trace
-    if not trace:
-        return False
-    location = (
-        _PYTHON_FILE.search(trace[-1])
-        if trace[0].startswith("Traceback")
-        else _JS_FILE.search(trace[0])
-    )
+    frame = failure_frame(classification.stack_trace)
+    location = _PYTHON_FILE.match(frame) or _JS_FILE.search(frame)
     if location is None:
         return False
     path = location[1].replace("\\", "/").casefold()
@@ -142,7 +143,7 @@ def group_failures(evidence: Evidence) -> tuple[Grouping, dict[JobKey, Classific
     pr_number = pr.get("number")
     revision = (
         Revision(evidence.target.repository.casefold(), pr_number, head)
-        if head and isinstance(pr_number, int) and pr_number > 0
+        if head and is_int(pr_number) and pr_number > 0
         else None
     )
     merge = _sha(pr.get("merge_commit_sha"))
@@ -183,7 +184,7 @@ def group_failures(evidence: Evidence) -> tuple[Grouping, dict[JobKey, Classific
                 key = (run_id, attempt.number, job_id)
                 if key in classifications:
                     continue
-                result = _classify_job(job)
+                result = classify_job(job)
                 classifications[key] = result
                 occurrence = Occurrence(
                     run_id=run_id,

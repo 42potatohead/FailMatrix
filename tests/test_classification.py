@@ -7,6 +7,71 @@ from failmatrix.classification import classify_log
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+def test_multiple_failures_keep_distinct_tests_exceptions_and_frames():
+    log = (FIXTURES / "multiple_pytest_failures.log").read_text(encoding="utf-8")
+    legacy = classify_log(log, "downloaded")
+    result = classify_log(log, "downloaded", include_additional=True)
+    assert result.fingerprint == legacy.fingerprint
+    assert result.primary_test_id == "tests/io/test_csv.py::test_quoted_values"
+    (other,) = result.additional_diagnoses
+    assert other.exception_type == "NotImplementedError"
+    assert "test_sparse_slice" in other.stack_trace[-1]
+    assert other.fingerprint != result.fingerprint
+
+
+def test_additional_diagnoses_do_not_merge_distinct_tests_with_same_exception():
+    lines = [
+        f"FAILED tests/check.py::test_{i} - AssertionError: expected result"
+        for i in range(18)
+    ]
+    log = "\n".join([*lines[:2], lines[1], *lines[2:], "dangling"])
+    result = classify_log(log, "truncated", include_additional=True)
+    assert result.evidence_status == "truncated"
+    assert result.diagnoses_limited
+    assert len(result.additional_diagnoses) == 15
+    assert len({item.fingerprint for item in result.additional_diagnoses}) == 15
+    assert result.additional_diagnoses[0].test_id == "tests/check.py::test_1"
+
+
+CONTAINER_ERROR = (
+    "Executing the custom container implementation failed. "
+    "Please contact your self hosted runner administrator."
+)
+
+
+@pytest.mark.parametrize(
+    ("summary_line", "cleanup"),
+    [
+        ("FAILED tests/test_a.py::test_alpha - failed check", "ValueError"),
+        ("FAILED tests/test_a.py::test_alpha", "AssertionError"),
+        ("ERROR tests/test_a.py::test_alpha - AssertionError", "AssertionError"),
+    ],
+)
+def test_pytest_summary_does_not_label_a_later_exception(summary_line, cleanup):
+    summary = f"##[group]Run tests\n{summary_line}\n"
+    expected = classify_log(summary, "downloaded")
+    result = classify_log(summary + f"{cleanup}: cleanup failed\n", "downloaded")
+
+    assert expected.primary_test_id == "tests/test_a.py::test_alpha"
+    assert result == expected
+
+
+def test_pytest_section_keeps_its_exception_through_the_summary():
+    log = (
+        "___ test_alpha ___\n"
+        "tests/test_a.py:8: in test_alpha\n"
+        "E   ValueError: invalid input\n"
+        "FAILED tests/test_a.py::test_alpha - ValueError: invalid input\n"
+        "RuntimeError: cleanup failed\n"
+    )
+    result = classify_log(log, "downloaded")
+
+    assert result.primary_test_id == "tests/test_a.py::test_alpha"
+    assert result.message == "ValueError: invalid input"
+    assert result.exception_type == "ValueError"
+    assert result.stack_trace == ('File "tests/test_a.py", line 8, in test_alpha',)
+
+
 def test_pytest_exception_outranks_displayed_source_assertion():
     log = (FIXTURES / "pytest_source_context_failure.log").read_text(encoding="utf-8")
     result = classify_log(log, "downloaded")
@@ -60,6 +125,32 @@ def test_unverified_step_boundaries_do_not_label_evidence(prefix):
     assert result.fingerprint == classify_log(log, "downloaded").fingerprint
 
 
+@pytest.mark.parametrize("opened", ["::group::", "##[group]"])
+@pytest.mark.parametrize("closed", ["", "::group::Inner\n::endgroup::\n"])
+def test_an_unclosed_group_hides_no_later_step(opened, closed):
+    # The runner writes the command ::group:: as ##[group] into the log.
+    result = classify_log(
+        "##[group]Run setup\nshell: bash\n##[endgroup]\n"
+        "FAILED tests/test_setup.py::test_early - AssertionError: 0 != 1\n"
+        f"{opened}Unclosed group\n{closed}"
+        "##[group]Post checkout\n##[endgroup]\n"
+        "Post job cleanup.\n"
+        "FAILED tests/test_post.py::test_cleanup - AssertionError: 3 != 4\n"
+        "##[group]Run pytest\nshell: bash\n##[endgroup]\n"
+        "FAILED tests/test_app.py::test_boom - AssertionError: 1 != 2\n",
+        "downloaded",
+        "Run pytest",
+    )
+    assert result.failed_step == "Run pytest"
+    assert result.category == "test"
+    assert result.message == "AssertionError: 1 != 2"
+    assert result.primary_test_id == "tests/test_app.py::test_boom"
+    assert result.test_ids == (
+        "tests/test_setup.py::test_early",
+        "tests/test_app.py::test_boom",
+    )
+
+
 def test_extracts_test_context_and_python_trace():
     log = (FIXTURES / "pytest_failure.log").read_text(encoding="utf-8")
     result = classify_log(log, "downloaded")
@@ -70,6 +161,39 @@ def test_extracts_test_context_and_python_trace():
     assert result.failed_step == "Run pytest -q"
     assert result.stack_trace[0] == "Traceback (most recent call last):"
     assert "test_cart.py" in result.stack_trace[1]
+
+
+def test_pytest_fingerprint_matches_traceback_at_the_innermost_frame():
+    log = (
+        "tests/test_a.py:10: in test_helper\n"
+        "src/mod.py:42: in helper\n"
+        "E   AssertionError: expected 2"
+    )
+    traceback = (
+        "Traceback (most recent call last):\n"
+        '  File "tests/test_b.py", line 20, in test_helper\n'
+        '  File "src/mod.py", line 42, in helper\n'
+        "AssertionError: expected 2"
+    )
+    fingerprint = classify_log(log, "downloaded").fingerprint
+    assert fingerprint == classify_log(traceback, "downloaded").fingerprint
+    other_site = log.replace("src/mod.py", "src/other.py")
+    assert fingerprint != classify_log(other_site, "downloaded").fingerprint
+
+
+def test_deep_pytest_trace_keeps_the_failing_frame_within_the_limit():
+    log = (
+        "tests/test_a.py:10: in test_helper\n" * 49
+        + "src/caller.py:20: in call\n"
+        + "src/wrapper.py:30: in wrap\n"
+        + "src/mod.py:42: in helper\n"
+        + "E   AssertionError: expected 2"
+    )
+    result = classify_log(log, "downloaded")
+    other = log.replace("caller.py", "other.py")
+    assert result.fingerprint == classify_log(other, "downloaded").fingerprint
+    assert len(result.stack_trace) == 50
+    assert result.stack_trace[-1] == 'File "src/mod.py", line 42, in helper'
 
 
 def test_extracts_dependency_failure_and_javascript_trace():
@@ -107,6 +231,96 @@ def test_classifies_supported_failure_categories(line, category):
     assert len(result.fingerprint) == 64
 
 
+CAPACITY = (
+    "Failed to launch runner: failed to create fleet: no capacity for the instance "
+    "types (InsufficientInstanceCapacity) (the full error is in the server logs)"
+)
+SPHINX = "sphinx.errors.SphinxParallelError: RuntimeError: Unexpected exception in `a`"
+
+
+@pytest.mark.parametrize(
+    ("line", "category"),
+    [
+        (CAPACITY, "resource"),
+        (f"##[error]{CAPACITY}", "resource"),
+        (
+            "##[error]Failed to launch runner: failed to create fleet: denied",
+            "resource",
+        ),
+        (SPHINX, "build"),
+        (f"##[error]{SPHINX}", "build"),
+        ("sphinx.errors.ExtensionError: Could not import extension demo", "build"),
+        ("urllib.error.HTTPError: HTTP Error 401: Unauthorized", "permission"),
+        ("urllib.error.HTTPError: HTTP Error 403: Forbidden", "permission"),
+        ("urllib.error.HTTPError: HTTP Error 429: Too Many Requests", "network"),
+        ("HTTPError: 429 Client Error: Too Many Requests for url: /demo", "network"),
+        ("npm error 429 Too Many Requests - GET https://registry.example", "network"),
+        ("curl: (22) The requested URL returned error: 429", "network"),
+        ("toomanyrequests: You have reached your pull rate limit.", "network"),
+        ("Error: API rate limit exceeded for user", "network"),
+        ("Error: You have exceeded a secondary rate limit.", "network"),
+        # GitHub sends 403 for a rate limit too.
+        ("gh: API rate limit exceeded for user ID 1. (HTTP 403)", "network"),
+        ("urllib.error.HTTPError: HTTP Error 403: rate limit exceeded", "network"),
+        ("403 API rate limit of 5000 still exceeded until 10:00 (HTTP 403)", "network"),
+        # A server says this when it refuses, so it is no announcement of a retry.
+        ("Error: HTTP 429 Too Many Requests: retry after 35", "network"),
+    ],
+)
+def test_classifies_runner_sphinx_and_http_failures(line, category):
+    result = classify_log(line, "downloaded")
+    assert result.category == category
+    assert len(result.fingerprint) == 64
+
+
+@pytest.mark.parametrize(
+    ("line", "category"),
+    [
+        ("AssertionError: expected HTTP Error 403, got 200", "test"),
+        ("AssertionError: expected HTTP 429, got 200", "test"),
+        ("Assertion failed: got HTTP 429", "test"),
+        ("FAILED tests/test_a.py::test_b - assert 'HTTP Error 429' in ''", "test"),
+        ("AssertionError: InsufficientInstanceCapacity was not raised", "test"),
+        ("urllib.error.HTTPError: HTTP Error 503: Backend unavailable", "unknown"),
+        ("sphinx.errors.SphinxParallelError: TimeoutError: timed out", "timeout"),
+        ("Got HTTP 429, retrying in 5 seconds", None),
+        ("HTTP 429, retry in 5s", None),
+        ("Rate limit exceeded, will retry in 5 seconds", None),
+        ("Collected 429 requests", None),
+        ("loading extension sphinx.errors.demo", None),
+    ],
+)
+def test_similar_lines_keep_their_category(line, category):
+    assert classify_log(line, "downloaded").category == category
+
+
+def test_custom_container_wrapper_preserves_lint_failure():
+    log = (
+        "##[group]Run linter\n"
+        "##[endgroup]\n"
+        "Lint failed!\n"
+        "##[error][OSDC] Step script exited with code 1.\n"
+        "##[error]Process completed with exit code 1.\n"
+        f"##[error]{CONTAINER_ERROR}\n"
+    )
+    result = classify_log(log, "downloaded", "Run linter")
+    assert result.category == "lint"
+    assert result.message == "Lint failed!"
+    assert result.failed_step == "Run linter"
+    assert result.fingerprint == classify_log("Lint failed!", "downloaded").fingerprint
+
+
+def test_custom_container_error_is_a_fallback():
+    wrapper = f"##[error]{CONTAINER_ERROR}"
+    result = classify_log(wrapper, "downloaded")
+    assert result.category == "unknown"
+    assert result.message == CONTAINER_ERROR
+
+    detail = "##[error]Workspace mount failed"
+    for log in (f"{wrapper}\n{detail}", f"{detail}\n{wrapper}"):
+        assert classify_log(log, "downloaded").message == "Workspace mount failed"
+
+
 def test_ignores_warning_retry_and_exit_wrappers():
     log = "\n".join(
         (
@@ -115,6 +329,7 @@ def test_ignores_warning_retry_and_exit_wrappers():
             "main.c:4:2: warning: unknown option",
             "Retrying connection refused",
             "src.js:20 warning use let no-var",
+            "##[error][OSDC] Step script exited with code 1.",
             "##[error]Process completed with exit code 1.",
             "Error: command failed with exit code 1",
         )
@@ -262,6 +477,23 @@ def test_diagnostic_fingerprints_normalize_path_separators_and_line_offsets():
     )
 
 
+def test_bazel_action_count_does_not_change_the_failure_fingerprint():
+    target = "//tests/math:sum_test (Aborted)"
+    log = f"FAIL: {target}\nINFO: Build completed, 1 test FAILED, 24240 total actions"
+    first = classify_log(log, "downloaded")
+    second = classify_log(log.replace("24240", "24241"), "downloaded")
+    assert first.fingerprint == second.fingerprint
+    assert first.fingerprint is not None
+    assert first.message == f"FAIL: {target}"
+    assert first.primary_test_id == target
+
+
+def test_bazel_summary_alone_is_not_failure_evidence():
+    summary = "INFO: Build completed, 2 tests FAILED, 107 total actions"
+    assert classify_log(summary, "downloaded").fingerprint is None
+    assert classify_log("2 tests failed", "downloaded").category == "test"
+
+
 def test_classify_log_fast_path_preserves_failures_in_large_and_ansi_logs():
     header = (
         "2026-12-28T12:00:00Z ##[group]Run pytest\n"
@@ -291,3 +523,12 @@ def test_classify_log_fast_path_preserves_failures_in_large_and_ansi_logs():
     marked_result = classify_log(marked, "downloaded")
     assert marked_result.category == "test"
     assert marked_result.primary_test_id == "tests/test_mod.py::test_case_1"
+
+    # Rules merged after the fast path was introduced remain reachable.
+    assert classify_log("API rate limit exceeded\n", "downloaded").category == "network"
+    capacity_log = "InsufficientInstanceCapacity in us-east-1\n"
+    assert classify_log(capacity_log, "downloaded").category == "resource"
+    assert (
+        classify_log("sphinx.errors.SphinxError: bad ref\n", "downloaded").category
+        == "build"
+    )

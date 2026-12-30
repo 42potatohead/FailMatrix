@@ -60,12 +60,14 @@ def build_report(
     payload["grouping"] = asdict(grouping)
     payload["attribution"] = asdict(attribution)
     log_counts: Counter[str] = Counter()
+    diagnoses_limited = False
     attempts = failed_attempts = 0
     jobs = failed_runs_without_checks = 0
     workflow_failures = []
     action_required = False
     for run in payload["runs"]:
         latest = run["metadata"].get("run_attempt", 1)
+        latest_failed = False
         latest_has_failed_check = False
         action_required |= run["metadata"].get("conclusion") == "action_required"
         attempts += len(run["attempts"])
@@ -75,6 +77,9 @@ def build_report(
             action_required |= outcome == "action_required"
             if outcome in FAILED:
                 failed_attempts += 1
+                # A direct link can omit the latest attempt and all its jobs.
+                if attempt["number"] == latest:
+                    latest_failed = True
             # Keep blocked attempts visible in the existing JSON detail list.
             if not attempt["jobs"] and outcome in NON_PASSING_WORKFLOW:
                 run_id = run["metadata"]["id"]
@@ -96,7 +101,8 @@ def build_report(
                         latest_has_failed_check = True
                     job["classification"] = asdict(result)
                     log_counts[result.evidence_status] += 1
-        if run["metadata"].get("conclusion") in FAILED and not latest_has_failed_check:
+                    diagnoses_limited |= result.diagnoses_limited
+        if latest_failed and not latest_has_failed_check:
             failed_runs_without_checks += 1
     verdicts = payload["attribution"]["verdicts"]
     groups_by_id = {group.group_id: group for group in grouping.groups}
@@ -127,6 +133,7 @@ def build_report(
         or action_required
         or any(run.metadata.get("status") != "completed" for run in evidence.runs)
         or any(status != "downloaded" for status in log_counts)
+        or diagnoses_limited
         or bool(grouping.ungrouped)
         or any(item["verdict"] == "inconclusive" for item in verdicts)
     )
@@ -300,6 +307,30 @@ def render_text(report: Report, *, markdown: bool = False) -> str:
                 f"{line} · {inline(item['reason'].replace('_', ' '))}"
                 + (f" · {inline(advice)}" if advice else "")
             )
+    diagnoses = []
+    for run in report.get("runs", []):
+        for attempt in run["attempts"]:
+            for job in attempt["jobs"]:
+                result = job.get("classification", {})
+                extra = result.get("additional_diagnoses", ())
+                if not extra and not result.get("diagnoses_limited"):
+                    continue
+                label = f"Job {job['metadata']['id']}"
+                status = inline(result["evidence_status"].replace("_", " "))
+                if job.get("log_scope") == "failed_step":
+                    status += ", failed step only"
+                for item in extra:
+                    context = item["test_id"] or item["failed_step"]
+                    context = f" ({inline(context)})" if context else ""
+                    diagnoses.append(
+                        f"- {label} [{status}] {inline(item['category'])}{context}: "
+                        f"{inline(item['message'])}"
+                    )
+                if result.get("diagnoses_limited"):
+                    diagnoses.append(f"- {label}: Additional diagnoses were limited.")
+    if diagnoses:
+        title = "Additional job diagnoses"
+        lines.extend(["", f"## {title}" if markdown else title, "", *diagnoses])
     notes = report["notes"]
     if notes and markdown:
         lines.extend(["", "## Collection notes", ""])

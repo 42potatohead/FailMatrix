@@ -10,7 +10,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeGuard
 from urllib.parse import urlsplit
 
 import httpx
@@ -47,6 +47,11 @@ class GitHubError(Exception):
         self.status = status
         self.partial = partial
         self.rate_limited = rate_limited
+        self.downloaded_log_bytes = 0
+
+
+def is_int(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 @dataclass
@@ -407,7 +412,7 @@ class GitHubClient:
         for _ in range(3):
             payload, next_url = self._page(url)
             total = payload.get("total_count", 0)
-            if not isinstance(total, int):
+            if not is_int(total):
                 raise GitHubError("GitHub returned an invalid baseline run count.")
             if total > 30:
                 break
@@ -461,7 +466,7 @@ class GitHubClient:
 
     def baseline_attempts(self, repository: str, run: Run) -> list[Attempt]:
         latest = run.metadata.get("run_attempt")
-        if not isinstance(latest, int) or not 1 <= latest <= 3:
+        if not is_int(latest) or not 1 <= latest <= 3:
             raise GitHubError(
                 "Baseline run has missing attempt metadata or exceeds three attempts."
             )
@@ -478,12 +483,9 @@ class GitHubClient:
         return attempts
 
     def baseline_log(
-        self, repository: str, job_id: int, limit: int
-    ) -> tuple[bytes, str]:
-        raw, status = self._log(
-            f"/repos/{repository}/actions/jobs/{job_id}/logs", limit
-        )
-        return raw, status
+        self, repository: str, job: Job, limit: int, notes: list[str]
+    ) -> tuple[bytes, str, int]:
+        return self._job_log(f"/repos/{repository}", job, limit, notes)
 
     def log_text(self, raw: bytes, status: str = "downloaded") -> str:
         if status == "unsupported_content" or b"\0" in raw:
@@ -504,7 +506,7 @@ class GitHubClient:
             yield from self._items(payload, key)
             if next_url is None:
                 total = payload.get("total_count", 0)
-                if not isinstance(total, int):
+                if not is_int(total):
                     raise GitHubError("GitHub returned an invalid evidence count.")
                 if total >= 1000:
                     notes.append(f"GitHub may have capped the {key} listing.")
@@ -568,7 +570,7 @@ class GitHubClient:
             item["number"]
             for item in job.metadata.get("steps") or []
             if item.get("conclusion") in FAILED
-            and isinstance(item.get("number"), int)
+            and is_int(item.get("number"))
             and item["number"] > 0
         ]
         job_limit = min(MAX_LOG_BYTES, remaining)
@@ -576,20 +578,7 @@ class GitHubClient:
             f"{path}/logs", job_limit, prefer_step=len(failed_steps) == 1
         )
         downloaded = len(raw)
-        if status == "use_failed_step":
-            try:
-                raw, status = self._log(
-                    f"{path}/steps/{failed_steps[0]}/logs", job_limit, step=True
-                )
-            except GitHubError as error:
-                if error.status not in {400, 403, 404, 410}:
-                    raise
-            else:
-                job.log_scope = "failed_step"
-                return raw, status, len(raw)
-            raw, status = self._log(f"{path}/logs", job_limit)
-            return raw, status, len(raw)
-        if status == "truncated" and len(failed_steps) == 1:
+        if status in {"use_failed_step", "truncated"} and len(failed_steps) == 1:
             step_limit = min(MAX_LOG_BYTES, remaining - downloaded)
             if step_limit <= 0:
                 return raw, status, downloaded
@@ -598,6 +587,11 @@ class GitHubClient:
                     f"{path}/steps/{failed_steps[0]}/logs", step_limit, step=True
                 )
             except GitHubError as error:
+                if status == "use_failed_step":
+                    if error.status not in {400, 403, 404, 410}:
+                        raise
+                    raw, status = self._log(f"{path}/logs", job_limit)
+                    return raw, status, len(raw)
                 if error.partial:
                     notes.append(
                         f"Job {job.metadata['id']} failed-step log: "
@@ -617,6 +611,14 @@ class GitHubClient:
                     f"GitHub failed-step log download was "
                     f"{step_status.replace('_', ' ')}."
                 )
+            if status == "use_failed_step":
+                # Preflight skipped the job body, so there is no prefix to keep.
+                try:
+                    raw, status = self._log(f"{path}/logs", remaining - downloaded)
+                except GitHubError as error:
+                    error.downloaded_log_bytes = downloaded
+                    raise
+                downloaded += len(raw)
         return raw, status, downloaded
 
     def collect(self, target: Target) -> Evidence:
@@ -657,7 +659,7 @@ class GitHubClient:
             run = Run(metadata, [])
             evidence.runs.append(run)
             latest = metadata.get("run_attempt")
-            if not isinstance(latest, int) or isinstance(latest, bool) or latest < 1:
+            if not is_int(latest) or latest < 1:
                 raise GitHubError("GitHub returned unexpected evidence metadata.")
             if target.attempt is not None and target.attempt > latest:
                 raise GitHubError("The requested workflow attempt does not exist.")
@@ -715,6 +717,7 @@ class GitHubClient:
                             410,
                         }:
                             raise
+                        remaining -= error.downloaded_log_bytes
                         job.log_status = "unavailable"
                         evidence.notes.append(f"Job {item['id']}: {error}")
                         continue

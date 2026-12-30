@@ -2,7 +2,8 @@ import httpx
 import pytest
 from report_fixture import workflow_payload
 
-from failmatrix.attribution import _fetches_refspec, attribute_failures
+from failmatrix import attribution, github
+from failmatrix.attribution import _fetches_refspec, _steps, attribute_failures
 from failmatrix.github import (
     Attempt,
     Evidence,
@@ -138,6 +139,8 @@ def exercise(
             value = logs[int(path.split("/")[-2])]
             if isinstance(value, int):
                 return httpx.Response(value, text="private payload")
+            if isinstance(value, list):
+                return httpx.Response(200, content=iter(value))
             return httpx.Response(200, content=value.encode())
         pytest.fail(f"Unexpected request: {path}")
 
@@ -390,6 +393,66 @@ def test_passing_pr_rerun_is_separate_evidence_even_without_base_access():
     assert verdict.verdict == "possible flaky behavior"
     assert verdict.pr_reruns[0].relation == "passing_pr_rerun"
     assert verdict.pr_reruns[0].attempt == 2
+    assert verdict.pr_reruns[0].url.endswith("/runs/10/job/101")
+    assert verdict.pr_reruns[0].pr_job_id == 100
+
+
+@pytest.mark.parametrize(
+    "outcome", ["cancelled", "action_required", "timed_out", "startup_failure"]
+)
+def test_non_test_execution_outcome_cannot_support_flaky_verdict(outcome):
+    evidence = pr_evidence(rerun=True)
+    evidence.runs[0].attempts[0].jobs[0].metadata["conclusion"] = outcome
+    verdict, _ = exercise(evidence=evidence, unavailable=True)
+    assert verdict.verdict == "inconclusive"
+    assert not verdict.pr_reruns
+
+
+def test_infrastructure_failure_followed_by_pass_does_not_imply_flaky_test():
+    evidence = pr_evidence(rerun=True)
+    evidence.runs[0].attempts[0].jobs[
+        0
+    ].log = (
+        "FAILED tests/test_cart.py::test_checkout - ConnectionError: connection reset"
+    )
+    verdict, _ = exercise(evidence=evidence, unavailable=True)
+    assert verdict.verdict == "inconclusive"
+    assert not verdict.pr_reruns
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"head_sha": MERGE},
+        {
+            "pull_requests": [
+                {"number": 5, "head": {"sha": HEAD}, "base": {"sha": HEAD}}
+            ]
+        },
+        {"path": ".github/workflows/changed.yml"},
+        {"referenced_workflows": [{"path": PATH, "sha": MERGE}]},
+    ],
+)
+def test_unverified_rerun_revision_or_workflow_does_not_support_flaky_verdict(change):
+    evidence = pr_evidence(rerun=True)
+    later = evidence.runs[0].attempts[1]
+    later.metadata = {**later.metadata, **change}
+    verdict, _ = exercise(evidence=evidence, unavailable=True)
+    assert verdict.verdict == "inconclusive"
+    assert not verdict.pr_reruns
+
+
+def test_baseline_pass_before_matching_failure_does_not_support_flaky_verdict():
+    verdict, _ = exercise(
+        previous=[metadata(200, "success")],
+        jobs=[metadata(201, "failure")],
+        logs={201: LOG},
+    )
+    assert verdict.verdict == "observed pre-existing failure"
+    assert [(ref.attempt, ref.relation) for ref in verdict.baselines] == [
+        (1, "passing_baseline"),
+        (2, "matching_baseline_failure"),
+    ]
 
 
 def test_a_pass_does_not_override_a_missing_baseline_log_on_another_attempt():
@@ -417,6 +480,73 @@ def test_redacted_baseline_log_cannot_supply_a_fingerprint_or_excerpt():
     assert verdict.baselines[0].fingerprint is None
     assert verdict.baselines[0].excerpt is None
     assert "opaque-baseline-secret" not in str(verdict)
+
+
+def test_oversized_baseline_log_falls_back_to_its_failed_step(monkeypatch):
+    monkeypatch.setattr(github, "MAX_LOG_BYTES", 100)
+    # The test server keeps the log of job 200 and that of its step 2 by number.
+    verdict, requests = exercise(
+        jobs=[metadata(200, "failure")], logs={200: "noise\n" * 20 + LOG, 2: LOG}
+    )
+    assert verdict.verdict == "observed pre-existing failure"
+    assert verdict.baselines[0].relation == "matching_baseline_failure"
+    paths = [url.path for url in requests if url.path.endswith("/logs")]
+    assert paths == [
+        f"{ROOT}/actions/jobs/200/logs",
+        f"{ROOT}/actions/jobs/200/steps/2/logs",
+    ]
+
+
+@pytest.mark.parametrize(
+    "step",
+    [403, 404, "", "x" * 101, LOG + " TOKEN=opaque-baseline-secret"],
+    ids=["forbidden", "missing", "empty", "oversized", "redacted"],
+)
+def test_unusable_baseline_step_log_stays_inconclusive(monkeypatch, step):
+    monkeypatch.setattr(github, "MAX_LOG_BYTES", 100)
+    verdict, _ = exercise(
+        jobs=[metadata(200, "failure")], logs={200: "noise\n" * 20 + LOG, 2: step}
+    )
+    assert verdict.verdict == "inconclusive"
+    assert verdict.baselines[0].relation == "insufficient_baseline_log"
+    assert "opaque-baseline-secret" not in str(verdict)
+
+
+def test_failed_baseline_step_download_is_named_in_the_reasons(monkeypatch):
+    monkeypatch.setattr(github, "MAX_LOG_BYTES", 100)
+    monkeypatch.setattr(github.time, "sleep", lambda _: None)
+    # Sent in chunks, so the size is known only once the cap is reached.
+    verdict, _ = exercise(
+        jobs=[metadata(200, "failure")], logs={200: [b"noise\n"] * 20, 2: 503}
+    )
+    assert verdict.baselines[0].relation == "insufficient_baseline_log"
+    assert any("Job 200 failed-step log" in reason for reason in verdict.reasons)
+
+
+def test_baseline_step_logs_count_toward_the_baseline_budget(monkeypatch):
+    monkeypatch.setattr(github, "MAX_LOG_BYTES", 100)
+    monkeypatch.setattr(attribution, "BASELINE_LOG_BYTES", len(LOG))
+    oversized = "noise\n" * 20
+    verdict, _ = exercise(
+        jobs=[metadata(200, "failure")],
+        previous=[metadata(201, "failure")],
+        logs={200: oversized, 201: oversized, 2: LOG},
+    )
+    assert [ref.relation for ref in verdict.baselines] == [
+        "matching_baseline_failure",
+        "insufficient_baseline_log",
+    ]
+    assert "Baseline log byte budget exhausted." in verdict.reasons
+
+
+def test_baseline_error_in_a_passing_step_does_not_hide_the_failed_step():
+    log = (
+        "##[group]Run Checkout\n##[endgroup]\n"
+        "FAILED tests/test_probe.py::test_probe - ValueError: expected by the step\n"
+        "##[group]Run tests\n##[endgroup]\n" + LOG
+    )
+    verdict, _ = exercise(jobs=[metadata(200, "failure")], logs={200: log})
+    assert verdict.verdict == "observed pre-existing failure"
 
 
 def test_passing_and_failing_matrix_jobs_do_not_imply_flaky_reruns():
@@ -472,3 +602,8 @@ def test_baseline_reader_never_exceeds_request_budget():
         with pytest.raises(GitHubError, match="request budget"):
             client.baseline_runs("org/repo", "main", BASE)
     assert count == 1
+
+
+def test_boolean_step_number_is_rejected():
+    step = {"number": True, "name": "Test", "conclusion": "failure"}
+    assert not _steps(Job({"steps": [step]}))

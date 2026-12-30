@@ -37,6 +37,28 @@ when GitHub still has the logs. Use a PR URL for the current head and available
 merge revision, a workflow URL to inspect that run, or append `/attempts/N` to
 select one attempt. Supply a PR URL when you want the broadest base comparison.
 
+If you select an earlier attempt, the failed run count still reflects the
+latest outcome. FailMatrix only warns about a failed run with no recorded
+failed checks when it collected the latest attempt.
+
+## GitHub Action
+
+To generate a report on demand, copy the [manual workflow example](examples/github-action.yml)
+into `.github/workflows/` and replace its placeholder ref with a reviewed
+commit SHA containing `action.yml`. The action runs on Ubuntu and installs
+FailMatrix **0.1.2** from PyPI in a fresh environment.
+
+Supply a GitHub.com PR or workflow run `url` and a read-only `token`. The
+example grants `actions: read`, `contents: read`, and `pull-requests: read`.
+Use a token authorized for the target repository. The job token is scoped to
+the repository running the workflow.
+
+The `report-path` output points to a Markdown file on the runner. The `status`
+output is `complete_for_collected_runs` or `incomplete`. A report-generation
+error fails the step with `status=error` and an empty path. The example uploads
+the report as a short-lived artifact. Review its contents and access before
+sharing it. The action reads CI data without checking out PR code.
+
 ## Real-world results
 
 | Public source | What validation observed |
@@ -95,6 +117,12 @@ Attribution: suspected PR regression
 
 ## How to read the results
 
+On `main`, reports can show additional diagnoses from the same job when
+distinct tests, source diagnostics, or exception traces support them. JSON
+retains the primary classification and adds `additional_diagnoses` and
+`diagnoses_limited`. Grouping and PR attribution still use the primary
+diagnosis. Evidence limits can leave additional failures undiscovered.
+
 **Grouping uses exact fingerprints.** A fingerprint combines normalized
 diagnostic evidence such as the category, test identifier, error message, and
 source location. Complete, supported evidence can group across jobs, platforms,
@@ -114,8 +142,9 @@ support a baseline verdict. FailMatrix reports four possible verdicts:
   baseline and the collected evidence contains no conflicting candidate.
 - **Observed pre-existing failure:** A comparable baseline reproduced the same
   normalized failure.
-- **Possible flaky behavior:** A comparable later PR attempt passed, or one
-  baseline run both passed and reproduced the same failure across attempts.
+- **Possible flaky behavior:** A comparable later attempt passed after a test
+  failure in the same PR run, or after a matching test failure in the same
+  baseline run. Timeouts and infrastructure failures alone do not qualify.
 - **Inconclusive:** The available evidence supports no stronger verdict.
 
 A verdict describes the collected evidence. It cannot establish what caused a
@@ -131,7 +160,8 @@ passing baselines.
 - PR collection permits up to 300 requests including retries and shares a
   180-second network deadline with baseline reads. Job logs are capped at
   1 MiB each and 10 MiB total, with a separate 4 MiB baseline log budget.
-- A known oversized job log can fall back to a single identified failed step.
+- A known oversized job log can fall back to a single identified failed step, for
+  a baseline job too.
   Partial logs can still support a classification, but cannot establish a
   supported group. Unfamiliar tooling may produce an unknown or insufficient
   result. Counts cover only collected evidence.

@@ -25,7 +25,11 @@ _KNOWN_TOKEN = re.compile(
     r"\b(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}"
     r"|xox[baprs]-[A-Za-z0-9-]{8,}|(?:AKIA|ASIA)[A-Z0-9]{16}"
     r"|sk_(?:live|test)_[A-Za-z0-9]{8,}|AIza[A-Za-z0-9_-]{35}"
+    r"|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{34}"
     r"|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b"
+    # These can end in "-", so no \b follows. Every PyPI token starts with AgE.
+    r"|\b(?:pypi-AgE[A-Za-z0-9_-]{16,}"
+    r"|glpat-[A-Za-z0-9_-]{20,}(?:(?:\.[0-9a-z]{2})?\.[0-9a-z]{9})?)"
 )
 _AUTH = re.compile(r"(?i)\b(Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]+")
 _USERINFO = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://)[^/\s?#]+@")
@@ -70,7 +74,11 @@ _KNOWN_TOKEN_PREFIXES = (
     "sk_live_",
     "sk_test_",
     "AIza",
+    "npm_",
+    "hf_",
     "eyJ",
+    "pypi-AgE",
+    "glpat-",
 )
 _LABEL = re.compile(
     rf"(?i)(?<![\w-])((?:[\"']?{_SECRET_NAME}[\"']?)\s*[:=][ \t]*)"
@@ -208,7 +216,7 @@ class Redactor:
         if isinstance(value, dict):
             return {
                 self.text(key): REDACTED
-                if _SECRET_KEY.fullmatch(key)
+                if _SECRET_KEY.fullmatch(clean_text(key))
                 else self.data(item, reuse_lists=reuse_lists)
                 for key, item in value.items()
             }

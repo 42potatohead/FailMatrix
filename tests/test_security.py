@@ -58,6 +58,56 @@ def test_redactor_removes_control_sequences_credentials_and_signed_queries():
 
 
 @pytest.mark.parametrize(
+    "key",
+    ["\x1b[31mapi_key\x1b[0m", "pass\u200bword", "client\0_secret", "\x9b1mtoken"],
+)
+def test_redactor_matches_secret_keys_after_cleaning_them(key):
+    assert Redactor().data({key: "private", "plain": "text"}) == {
+        clean_text(key): "[redacted]",
+        "plain": "text",
+    }
+
+
+def test_redactor_matches_a_secret_key_that_contains_the_local_token():
+    data = {"fixture_password": "private"}
+    assert Redactor("fixture").data(data) == {"[redacted]_password": "[redacted]"}
+
+
+# Joined here, so that no scanner takes the source for a leak.
+@pytest.mark.parametrize(
+    "token",
+    [
+        "pypi-" + "AgEIcHlwaS5vcmc" + "aB3_-" * 12,
+        "npm_" + "aB3x" * 9,
+        "hf_" + "aB" * 17,
+        "glpat-" + "aB3x" * 5,
+        "glpat-" + "aB3x" * 4 + "aB3-",
+        "glpat-" + "aB3_" * 10 + ".01" + "0a1b2c3",
+        "glpat-" + "aB3_" * 10 + ".01" + ".0a1b2c3d4",
+    ],
+)
+def test_redactor_removes_bare_package_and_model_tokens(token):
+    redactor = Redactor()
+    assert redactor.text(f"push with {token}, failed") == "push with [redacted], failed"
+    assert redactor.data({"caption": [token]}) == {"caption": ["[redacted]"]}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "pypi-publish and pypi-attestations-with-a-very-long-package-name",
+        "pypi-AgE",
+        "npm_config_registry npm_lifecycle_event npm_package_dependencies_typescript",
+        "hf_hub_download hf_transfer hf_AutoModelForConditionalGenerationConfig",
+        "glpat-short and my-glpat-prefix",
+    ],
+)
+def test_redactor_keeps_words_that_only_look_like_tokens(value):
+    assert Redactor().text(value) == value
+    assert Redactor().data({"caption": value}) == {"caption": value}
+
+
+@pytest.mark.parametrize(
     "value",
     [
         " " + RUN,
