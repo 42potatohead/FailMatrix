@@ -493,3 +493,93 @@ def test_test_failure_with_assertion_or_trace_keeps_source_frame_advice(log):
         "Open the failed test and source frame to reproduce the assertion locally."
         in step
     )
+
+
+def test_compact_json_omits_log_bodies_while_retaining_findings_and_redaction(
+    monkeypatch,
+):
+    fixture(monkeypatch)
+    full = CliRunner().invoke(cli.app, ["ingest", "--json", URL])
+    compact = CliRunner().invoke(cli.app, ["ingest", "--json", "--omit-logs", URL])
+    assert full.exit_code == 0 and compact.exit_code == 0
+    assert len(compact.stdout) < len(full.stdout)
+    full_data = json.loads(full.stdout)
+    compact_data = json.loads(compact.stdout)
+    assert TOKEN not in compact.stdout
+    assert "unsafe-value" not in compact.stdout
+    assert "\x1b" not in compact.stdout and "\u202e" not in compact.stdout
+    assert compact_data["summary"] == full_data["summary"]
+    assert compact_data["grouping"] == full_data["grouping"]
+    assert compact_data["attribution"] == full_data["attribution"]
+    assert compact_data["notes"] == full_data["notes"]
+    jobs = compact_data["runs"][0]["attempts"][0]["jobs"]
+    assert all("log" not in job for job in jobs)
+    assert [job["log_status"] for job in jobs] == ["downloaded", "unavailable"]
+    assert [job["log_scope"] for job in jobs] == ["job", "job"]
+    assert (
+        jobs[0]["classification"]
+        == (full_data["runs"][0]["attempts"][0]["jobs"][0]["classification"])
+    )
+
+
+def test_build_report_include_logs_false_preserves_caps_and_shrinks_payload():
+    metadata = {
+        "id": 10,
+        "head_sha": SHA,
+        "status": "completed",
+        "conclusion": "failure",
+    }
+    big_log = (
+        f"secret={TOKEN}\n"
+        + ("info line\n" * 500)
+        + "FAILED tests/test_csv.py::test_quotes - AssertionError: expected string\n"
+        + "FAILED tests/test_sparse.py::test_slice - NotImplementedError: bad slice\n"
+    )
+    jobs = [
+        Job(
+            {"id": 11, "status": "completed", "conclusion": "failure"},
+            "truncated",
+            big_log,
+            "failed_step",
+        ),
+        Job(
+            {"id": 12, "status": "completed", "conclusion": "failure"},
+            "budget_exhausted",
+        ),
+    ]
+    evidence = Evidence(
+        parse_target(URL),
+        runs=[Run(metadata, [Attempt(1, metadata, jobs)])],
+        notes=[f"Budget cap reached with {TOKEN}"],
+    )
+    grouping, classifications = group_failures(evidence)
+    attribution = Attribution(None, None, [], grouping.ungrouped_occurrence_count)
+    full = build_report(
+        evidence, grouping, classifications, attribution, Redactor(TOKEN)
+    )
+    compact = build_report(
+        evidence,
+        grouping,
+        classifications,
+        attribution,
+        Redactor(TOKEN),
+        include_logs=False,
+    )
+    full_json = json.dumps(full, ensure_ascii=True)
+    compact_json = json.dumps(compact, ensure_ascii=True)
+    assert len(compact_json) < len(full_json)
+    assert TOKEN not in compact_json
+    assert "info line" not in compact_json
+    assert compact["summary"] == full["summary"]
+    assert compact["summary"]["log_status_counts"] == {
+        "budget_exhausted": 1,
+        "truncated": 1,
+    }
+    assert compact["grouping"] == full["grouping"]
+    assert compact["attribution"] == full["attribution"]
+    compact_jobs = compact["runs"][0]["attempts"][0]["jobs"]
+    assert all("log" not in job for job in compact_jobs)
+    assert compact_jobs[0]["log_scope"] == "failed_step"
+    assert compact_jobs[0]["log_status"] == "truncated"
+    assert compact_jobs[0]["classification"]["additional_diagnoses"]
+    assert compact_jobs[1]["log_status"] == "budget_exhausted"

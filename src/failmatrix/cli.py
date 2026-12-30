@@ -72,6 +72,13 @@ def ingest(
             "--format", help="Report format: terminal (default), markdown, or json."
         ),
     ] = None,
+    omit_logs: Annotated[
+        bool,
+        typer.Option(
+            "--omit-logs",
+            help="Omit embedded job log bodies from JSON output.",
+        ),
+    ] = False,
     save_history: Annotated[
         bool,
         typer.Option("--save-history", help="Save sanitized observations locally."),
@@ -95,6 +102,9 @@ def ingest(
         raise typer.Exit(1)
     elif json_output and report_format != "json":
         typer.echo(f"Error: --json conflicts with --format {report_format}.", err=True)
+        raise typer.Exit(1)
+    if omit_logs and report_format != "json":
+        typer.echo("Error: --omit-logs requires --json or --format json.", err=True)
         raise typer.Exit(1)
     redactor = Redactor()
     repository = None
@@ -125,7 +135,14 @@ def ingest(
         typer.echo(f"Error: {redactor.text(str(error))}", err=True)
         raise typer.Exit(1) from None
 
-    report = build_report(evidence, grouping, classifications, attribution, redactor)
+    report = build_report(
+        evidence,
+        grouping,
+        classifications,
+        attribution,
+        redactor,
+        include_logs=report_format == "json" and not omit_logs,
+    )
     if report_format == "json":
         typer.echo(json.dumps(report, ensure_ascii=True))
     else:

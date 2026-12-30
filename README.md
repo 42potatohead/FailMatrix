@@ -78,7 +78,11 @@ reruns can change the evidence available today. See the
 
 The default terminal format is for triage. Use `--format markdown` for a
 shareable report or `--format json` (also `--json`) for structured evidence.
-JSON includes sanitized logs, so review it before sharing. These shortened
+JSON includes sanitized job log bodies (`runs[].attempts[].jobs[].log`) by
+default, so review it before sharing. Pass `--omit-logs` with `--json` or
+`--format json` to drop each job's `log` field while keeping counts,
+`log_status`, `log_scope`, classifications, excerpts, source links, and
+attribution. These shortened
 excerpts are from a [synthetic PR fixture](benchmarks/report_fixture.py) on
 `main`. Reproduce the fixture without GitHub credentials with
 `uv run --locked pytest tests/test_end_to_end.py`.
