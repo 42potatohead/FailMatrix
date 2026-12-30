@@ -1059,8 +1059,10 @@ def test_list_validates_total_count_and_notes_github_cap():
 def test_binary_log_at_cap_returns_unsupported_content(monkeypatch):
     monkeypatch.setattr(github, "MAX_LOG_BYTES", 5)
     with mock_client(lambda _: httpx.Response(200, content=b"ab\x00de")) as client:
-        raw, status = client.baseline_log("org/repo", 20, 5)
-        assert (raw, status) == (b"ab\x00de", "unsupported_content")
+        raw, status, downloaded = client.baseline_log(
+            "org/repo", github.Job({"id": 20}), 5, []
+        )
+        assert (raw, status, downloaded) == (b"ab\x00de", "unsupported_content", 5)
         assert client.log_text(raw, status) == ""
 
 
