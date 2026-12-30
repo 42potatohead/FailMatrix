@@ -83,6 +83,7 @@ def test_redactor_matches_a_secret_key_that_contains_the_local_token():
         "glpat-" + "aB3x" * 5,
         "glpat-" + "aB3x" * 4 + "aB3-",
         "glpat-" + "aB3_" * 10 + ".01" + "0a1b2c3",
+        "glpat-" + "aB3_" * 10 + ".01" + ".0a1b2c3d4",
     ],
 )
 def test_redactor_removes_bare_package_and_model_tokens(token):

@@ -24,7 +24,8 @@ _KNOWN_TOKEN = re.compile(
     r"|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{34}"
     r"|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b"
     # These can end in "-", so no \b follows. Every PyPI token starts with AgE.
-    r"|\b(?:pypi-AgE[A-Za-z0-9_-]{16,}|glpat-[A-Za-z0-9_-]{20,}(?:\.[0-9a-z]{9})?)"
+    r"|\b(?:pypi-AgE[A-Za-z0-9_-]{16,}"
+    r"|glpat-[A-Za-z0-9_-]{20,}(?:(?:\.[0-9a-z]{2})?\.[0-9a-z]{9})?)"
 )
 _AUTH = re.compile(r"(?i)\b(Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]+")
 _USERINFO = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://)[^/\s?#]+@")
