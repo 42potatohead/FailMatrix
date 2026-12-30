@@ -8,7 +8,8 @@
   <a href="https://github.com/Mohit-25-tech/FailMatrix/actions/workflows/ci.yml"><img src="https://github.com/Mohit-25-tech/FailMatrix/actions/workflows/ci.yml/badge.svg" alt="CI status" /></a>
   <a href="https://github.com/Mohit-25-tech/FailMatrix/actions/workflows/codeql.yml"><img src="https://github.com/Mohit-25-tech/FailMatrix/actions/workflows/codeql.yml/badge.svg" alt="CodeQL status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Mohit-25-tech/FailMatrix?color=7C3AED&amp;label=License&amp;style=flat-square" alt="Apache 2.0 License" /></a>
-  <a href="https://pypi.org/project/failmatrix/"><img src="https://img.shields.io/pypi/dm/failmatrix?color=8B5CF6&amp;label=Downloads&amp;style=flat-square" alt="PyPI monthly downloads" /></a>
+  <a href="https://pypistats.org/packages/failmatrix"><img src="https://img.shields.io/pypi/dm/failmatrix?color=8B5CF6&amp;label=Monthly%20Downloads&amp;style=flat-square" alt="Monthly downloads excluding mirrors" /></a>
+<a href="https://pypistats.org/packages/failmatrix"><img src="https://img.shields.io/badge/Downloads%20with%20mirrors-1%2C149-6366F1?style=flat-square" alt="Downloads including mirrors" /></a>
   <a href="https://github.com/Mohit-25-tech/FailMatrix/graphs/contributors"><img src="https://img.shields.io/github/contributors/Mohit-25-tech/FailMatrix?color=A855F7&amp;label=Contributors&amp;style=flat-square" alt="GitHub contributors" /></a>
 </p>
 
