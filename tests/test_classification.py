@@ -7,6 +7,39 @@ from failmatrix.classification import classify_log
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+@pytest.mark.parametrize(
+    ("summary_line", "cleanup"),
+    [
+        ("FAILED tests/test_a.py::test_alpha - failed check", "ValueError"),
+        ("FAILED tests/test_a.py::test_alpha", "AssertionError"),
+        ("ERROR tests/test_a.py::test_alpha - AssertionError", "AssertionError"),
+    ],
+)
+def test_pytest_summary_does_not_label_a_later_exception(summary_line, cleanup):
+    summary = f"##[group]Run tests\n{summary_line}\n"
+    expected = classify_log(summary, "downloaded")
+    result = classify_log(summary + f"{cleanup}: cleanup failed\n", "downloaded")
+
+    assert expected.primary_test_id == "tests/test_a.py::test_alpha"
+    assert result == expected
+
+
+def test_pytest_section_keeps_its_exception_through_the_summary():
+    log = (
+        "___ test_alpha ___\n"
+        "tests/test_a.py:8: in test_alpha\n"
+        "E   ValueError: invalid input\n"
+        "FAILED tests/test_a.py::test_alpha - ValueError: invalid input\n"
+        "RuntimeError: cleanup failed\n"
+    )
+    result = classify_log(log, "downloaded")
+
+    assert result.primary_test_id == "tests/test_a.py::test_alpha"
+    assert result.message == "ValueError: invalid input"
+    assert result.exception_type == "ValueError"
+    assert result.stack_trace == ('File "tests/test_a.py", line 8, in test_alpha',)
+
+
 def test_pytest_exception_outranks_displayed_source_assertion():
     log = (FIXTURES / "pytest_source_context_failure.log").read_text(encoding="utf-8")
     result = classify_log(log, "downloaded")
