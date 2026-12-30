@@ -9,6 +9,7 @@ import httpx
 import typer
 
 from failmatrix.attribution import attribute_failures
+from failmatrix.flaky_cli import flaky
 from failmatrix.github import GitHubClient, GitHubError, github_token, parse_target
 from failmatrix.grouping import group_failures
 from failmatrix.history.cli import app as history_app
@@ -25,6 +26,7 @@ app = typer.Typer(
     pretty_exceptions_show_locals=False,
 )
 app.add_typer(history_app, name="history")
+app.command()(flaky)
 
 
 def _version_flag(enabled: bool) -> None:

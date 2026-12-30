@@ -210,7 +210,7 @@ def test_corruption_foreign_schema_and_failed_migration(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, "files", lambda _: tmp_path)
     with pytest.raises(HistoryError, match="unavailable or invalid"):
         store.initialize()
-    assert select(path, "PRAGMA user_version") == [(1,)]
+    assert select(path, "PRAGMA user_version") == [(len(storage._MIGRATIONS) - 1,)]
     assert not select(
         path, "SELECT name FROM sqlite_master WHERE name='should_rollback'"
     )
