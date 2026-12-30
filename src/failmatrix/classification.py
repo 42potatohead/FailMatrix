@@ -36,6 +36,7 @@ _NOISE = re.compile(
     r"process completed with exit code\b|the process .+ failed with exit code\b|"
     r"command (?:failed|exited) with (?:exit code|status)\b|"
     r"error: test failed, to rerun\b|"
+    r"INFO: Build completed, \d+ tests? FAILED, \d+ total actions?\b|"
     r"##\[error\]finishing:|no test coverage found\b|"
     r"pip's dependency resolver does not currently take into account|"
     r"\[OSDC\] Step script exited with code\b)",

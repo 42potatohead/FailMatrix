@@ -14,6 +14,8 @@ _SOURCE_DIAGNOSTIC = re.compile(r"^(?:[A-Za-z]:)?[\w./\\-]+\.\w+(?::\d+|\(\d+,\d
 _PYTHON_FILE = re.compile(r'^File "([^"]+)", line \d+')
 _JS_FILE = re.compile(r"([^\s(]+\.[\w]+):\d+:\d+\)?$")
 _SUMMARY_ONLY = re.compile(r"^(?:--- FAIL:|FAIL(?:ED)?:?|ERROR\s+\S+::|[●✕])(?:\s|$)")
+_BAZEL_TARGET = re.compile(r"//[^:\s]*:[^:\s]+ \([^)]+\)")
+_UNITTEST_CASE = re.compile(r"\S+ \([\w.]+\)")
 JobKey = tuple[int, int, int]
 
 
@@ -94,7 +96,7 @@ def _classify_job(job: Job) -> Classification:
 
 def _supported(classification: Classification) -> bool:
     message = classification.message
-    if not message or _SUMMARY_ONLY.match(message):
+    if not message:
         return False
     if any(
         REDACTED in value
@@ -108,7 +110,11 @@ def _supported(classification: Classification) -> bool:
         return False
 
     test_id = classification.primary_test_id or ""
-    if "::" in test_id or re.fullmatch(r"\S+ \([\w.]+\)", test_id):
+    if _SUMMARY_ONLY.match(message):
+        # A Bazel FAIL line identifies both the target and its outcome.
+        return message == f"FAIL: {test_id}" and bool(_BAZEL_TARGET.fullmatch(test_id))
+    pattern = _BAZEL_TARGET if test_id.startswith("//") else _UNITTEST_CASE
+    if "::" in test_id or pattern.fullmatch(test_id):
         return True
     if _SOURCE_DIAGNOSTIC.match(message):
         return True
