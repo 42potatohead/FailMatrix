@@ -97,6 +97,32 @@ def test_unverified_step_boundaries_do_not_label_evidence(prefix):
     assert result.fingerprint == classify_log(log, "downloaded").fingerprint
 
 
+@pytest.mark.parametrize("opened", ["::group::", "##[group]"])
+@pytest.mark.parametrize("closed", ["", "::group::Inner\n::endgroup::\n"])
+def test_an_unclosed_group_hides_no_later_step(opened, closed):
+    # The runner writes the command ::group:: as ##[group] into the log.
+    result = classify_log(
+        "##[group]Run setup\nshell: bash\n##[endgroup]\n"
+        "FAILED tests/test_setup.py::test_early - AssertionError: 0 != 1\n"
+        f"{opened}Unclosed group\n{closed}"
+        "##[group]Post checkout\n##[endgroup]\n"
+        "Post job cleanup.\n"
+        "FAILED tests/test_post.py::test_cleanup - AssertionError: 3 != 4\n"
+        "##[group]Run pytest\nshell: bash\n##[endgroup]\n"
+        "FAILED tests/test_app.py::test_boom - AssertionError: 1 != 2\n",
+        "downloaded",
+        "Run pytest",
+    )
+    assert result.failed_step == "Run pytest"
+    assert result.category == "test"
+    assert result.message == "AssertionError: 1 != 2"
+    assert result.primary_test_id == "tests/test_app.py::test_boom"
+    assert result.test_ids == (
+        "tests/test_setup.py::test_early",
+        "tests/test_app.py::test_boom",
+    )
+
+
 def test_extracts_test_context_and_python_trace():
     log = (FIXTURES / "pytest_failure.log").read_text(encoding="utf-8")
     result = classify_log(log, "downloaded")
