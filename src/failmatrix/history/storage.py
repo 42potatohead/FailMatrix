@@ -1,5 +1,6 @@
 """Local SQLite history, migrations, and queries."""
 
+import json
 import os
 import sqlite3
 import sys
@@ -15,9 +16,10 @@ from failmatrix.history.models import (
     HistoryError,
     Repository,
 )
+from failmatrix.history.test_results import TestManifest
 
 _APPLICATION_ID = 0x464D4853
-_MIGRATIONS = ("001_initial.sql",)
+_MIGRATIONS = ("001_initial.sql", "002_test_outcomes.sql")
 
 
 def default_db() -> Path:
@@ -36,7 +38,7 @@ class SQLiteStore:
 
     @contextmanager
     def _connection(
-        self, *, write: bool = False, initialize: bool = False
+        self, *, write: bool = False, initialize: bool = False, minimum_version: int = 1
     ) -> Iterator[sqlite3.Connection]:
         db = None
         try:
@@ -62,7 +64,7 @@ class SQLiteStore:
                 db.execute("BEGIN IMMEDIATE")
             else:
                 db.execute("BEGIN")
-            self._schema(db, initialize)
+            self._schema(db, initialize, minimum_version)
             yield db
             db.commit()
         except sqlite3.Error as error:
@@ -81,7 +83,7 @@ class SQLiteStore:
                 db.close()
 
     @staticmethod
-    def _schema(db: sqlite3.Connection, initialize: bool) -> None:
+    def _schema(db: sqlite3.Connection, initialize: bool, minimum_version: int) -> None:
         app_id = db.execute("PRAGMA application_id").fetchone()[0]
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if app_id != _APPLICATION_ID:
@@ -95,8 +97,10 @@ class SQLiteStore:
             db.execute(f"PRAGMA application_id = {_APPLICATION_ID}")
         if version > len(_MIGRATIONS):
             raise HistoryError("History schema is newer than this FailMatrix version.")
-        if version != len(_MIGRATIONS) and not initialize:
-            raise HistoryError("Run history init to migrate the database.")
+        if not initialize:
+            if version < minimum_version:
+                raise HistoryError("Run history init to migrate the database.")
+            return
         for index in range(version, len(_MIGRATIONS)):
             sql = (
                 files("failmatrix.history")
@@ -336,3 +340,111 @@ class SQLiteStore:
             return db.execute(
                 "DELETE FROM repositories WHERE github_id=?", (github_id,)
             ).rowcount
+
+    def import_test_results(
+        self, manifest: TestManifest, *, allow_private: bool = False
+    ) -> None:
+        with self._connection(write=True, minimum_version=2) as db:
+            job = db.execute(
+                """SELECT j.id, j.configuration, r.visibility FROM jobs j
+                JOIN attempts a ON a.id=j.attempt_id JOIN runs n ON n.id=a.run_id
+                JOIN repositories r ON r.id=n.repository_id
+                WHERE r.github_id=? AND n.workflow_id=? AND n.github_id=?
+                  AND a.number=? AND j.github_id=? AND a.head_sha=?""",
+                (
+                    manifest.repository_id,
+                    manifest.workflow_id,
+                    manifest.run_id,
+                    manifest.attempt,
+                    manifest.job_id,
+                    manifest.head_sha,
+                ),
+            ).fetchone()
+            if job is None:
+                raise HistoryError(
+                    "No saved job matches the manifest identity and commit."
+                )
+            if job["visibility"] != "public" and not allow_private:
+                raise HistoryError(
+                    "Use --allow-private-history to import non-public results."
+                )
+            if job["configuration"] is not None:
+                try:
+                    steps = json.loads(job["configuration"])["steps"]
+                    known = any(step[0] == manifest.step_number for step in steps)
+                except (ValueError, TypeError, IndexError, KeyError):
+                    raise HistoryError("Saved job configuration is invalid.") from None
+                if not known:
+                    raise HistoryError("Manifest step is absent from the saved job.")
+
+            db.execute(
+                """INSERT INTO test_reports(job_id, step_number, manifest_version,
+                     context_digest, complete) VALUES (?, ?, 1, ?, ?)
+                ON CONFLICT(job_id, step_number) DO UPDATE SET
+                    complete=max(test_reports.complete, excluded.complete),
+                    context_conflict=(test_reports.context_conflict OR
+                        test_reports.context_digest <> excluded.context_digest)""",
+                (
+                    job["id"],
+                    manifest.step_number,
+                    manifest.context_digest,
+                    manifest.complete,
+                ),
+            )
+            report = db.execute(
+                "SELECT id FROM test_reports WHERE job_id=? AND step_number=?",
+                (job["id"], manifest.step_number),
+            ).fetchone()[0]
+            db.executemany(
+                """INSERT INTO test_outcomes(report_id, test_id, outcome)
+                VALUES (?, ?, ?) ON CONFLICT(report_id, test_id) DO UPDATE SET
+                outcome=CASE WHEN test_outcomes.outcome=excluded.outcome
+                             THEN test_outcomes.outcome ELSE 'ambiguous' END""",
+                [(report, test, outcome) for test, outcome in manifest.results],
+            )
+
+    @contextmanager
+    def test_results(
+        self,
+        *,
+        repo: str | None = None,
+        workflow: str | None = None,
+        test_id: str | None = None,
+        since: int | None = None,
+        until: int | None = None,
+    ) -> Iterator[Iterable[sqlite3.Row]]:
+        conditions = ["1"]
+        values: list[int | str] = []
+        for condition, value in (
+            ("r.slug=?", repo),
+            ("n.workflow_path=?", workflow),
+            ("o.test_id=?", test_id),
+            ("j.started_at>=?", since),
+            ("j.started_at<?", until),
+        ):
+            if value is not None:
+                conditions.append(condition)
+                values.append(value)
+        where = " AND ".join(conditions)
+        with self._connection(minimum_version=2) as db:
+            yield db.execute(
+                f"""SELECT r.github_id AS repository_id, r.slug AS repository,
+                    n.github_id AS run_id, n.workflow_id, n.workflow_path, n.event,
+                    a.number AS attempt, a.head_sha, a.referenced_workflows,
+                    a.status AS attempt_status, a.conclusion AS attempt_conclusion,
+                    j.github_id AS job_id, j.started_at, j.name AS job_name,
+                    j.configuration, j.status AS job_status,
+                    j.conclusion AS job_conclusion, t.id AS report_id,
+                    t.step_number, t.context_digest, t.context_conflict,
+                    t.complete, o.test_id, o.outcome,
+                    (SELECT count(*) FROM jobs sibling
+                     WHERE sibling.attempt_id=j.attempt_id AND sibling.name=j.name)
+                     AS job_name_count
+                FROM test_outcomes o JOIN test_reports t ON t.id=o.report_id
+                JOIN jobs j ON j.id=t.job_id JOIN attempts a ON a.id=j.attempt_id
+                JOIN runs n ON n.id=a.run_id JOIN repositories r ON r.id=n.repository_id
+                WHERE {where}
+                ORDER BY repository_id, workflow_id, head_sha, o.test_id,
+                         run_id, attempt, job_id, step_number""",
+                values,
+            )
