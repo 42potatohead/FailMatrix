@@ -444,9 +444,6 @@ def classify_log(
                 attach_frames = False
                 continue
         if _NOISE.match(line) or _DIAGNOSTIC_WARNING.match(line):
-            flush_pending()
-            attach_frames = False
-            attached_trailing = False
             continue
         if marked_error:
             line = _ERROR_MARKER.sub("", line)
@@ -466,12 +463,16 @@ def classify_log(
         section = _UNDERSCORES.match(line)
         if section and section[1].startswith(("test", "Test")):
             flush_pending()
+            attach_frames = False
+            attached_trailing = False
             test_id = section[1]
             trace = []
             source_assertion = None
             continue
         if summary or test:
             flush_pending()
+            attach_frames = False
+            attached_trailing = False
             if summary:
                 test_id = summary[1]
             else:
@@ -579,12 +580,26 @@ def classify_log(
             # A pytest summary identifies this line, not a new failure section.
             test_id = None
             source_assertion = None
-        if finding is None or (
-            not failed_step_only and matches_failed_step(candidate.step),
-            candidate.strength,
-        ) > (
-            not failed_step_only and matches_failed_step(finding.step),
-            finding.strength,
+        if (
+            finding is None
+            or (
+                not failed_step_only and matches_failed_step(candidate.step),
+                candidate.strength,
+            )
+            > (
+                not failed_step_only and matches_failed_step(finding.step),
+                finding.strength,
+            )
+            or (
+                not finding.trace
+                and bool(candidate.trace)
+                and candidate.strength == finding.strength
+                and candidate.category == finding.category
+                and candidate.exception == finding.exception
+                and candidate.test_id == finding.test_id
+                and candidate.step == finding.step
+                and _normalize(candidate.message) == _normalize(finding.message)
+            )
         ):
             finding = candidate
             finding_ids = step_ids

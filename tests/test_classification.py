@@ -556,19 +556,35 @@ def test_secondary_js_exception_captures_trailing_frames():
     )
     assert diag.fingerprint != res.fingerprint
 
-    # Reversed order (JS first, stronger pytest failure later) also retains it.
-    rev_log = (
+
+def test_secondary_js_reversed_order_keeps_trailing_frames():
+    js_msg = "TypeError: Cannot read properties of undefined (reading 'id')"
+    fwd = classify_log(
+        "FAILED tests/test_a.py::test_primary - AssertionError: primary failed\n"
+        f"{js_msg}\n"
+        "    at render (src/app.js:10:5)\n"
+        "    at main (src/main.js:20:3)\n",
+        "downloaded",
+        include_additional=True,
+    )
+    rev = classify_log(
         f"{js_msg}\n"
         "    at render (src/app.js:10:5)\n"
         "    at main (src/main.js:20:3)\n"
-        "FAILED tests/test_a.py::test_primary - AssertionError: primary failed\n"
+        "FAILED tests/test_a.py::test_primary - AssertionError: primary failed\n",
+        "downloaded",
+        include_additional=True,
     )
-    rev = classify_log(rev_log, "downloaded", include_additional=True)
     assert rev.primary_test_id == "tests/test_a.py::test_primary"
     assert len(rev.additional_diagnoses) == 1
-    assert rev.additional_diagnoses[0].fingerprint == diag.fingerprint
+    assert (
+        rev.additional_diagnoses[0].fingerprint
+        == fwd.additional_diagnoses[0].fingerprint
+    )
 
-    # Primary-only JS exception stays primary without duplicating diagnoses.
+
+def test_primary_only_js_exception_adds_no_duplicate_diagnosis():
+    js_msg = "TypeError: Cannot read properties of undefined (reading 'id')"
     primary_only = classify_log(
         f"{js_msg}\n    at render (src/app.js:10:5)\n",
         "downloaded",
@@ -577,7 +593,8 @@ def test_secondary_js_exception_captures_trailing_frames():
     assert primary_only.exception_type == "TypeError"
     assert primary_only.additional_diagnoses == ()
 
-    # Two consecutive JS exceptions keep their own trailing frames without leakage.
+
+def test_consecutive_js_exceptions_do_not_leak_frames():
     two_js = classify_log(
         "TypeError: first failure\n"
         "    at firstFn (src/first.js:1:1)\n"
@@ -592,7 +609,8 @@ def test_secondary_js_exception_captures_trailing_frames():
         "at secondFn (src/second.js:2:2)",
     )
 
-    # Bounds: 8 innermost JS frames, 512-char frame truncation, and _MAX_DIAGNOSES cap.
+
+def test_secondary_js_frames_are_bounded():
     long_path = "a" * 600
     many_frames = "\n".join(
         [
@@ -608,6 +626,8 @@ def test_secondary_js_exception_captures_trailing_frames():
     assert deep.stack_trace[0].startswith("at inner (")
     assert len(deep.stack_trace[0]) == 512
 
+
+def test_secondary_js_diagnoses_respect_cap():
     many_js = "\n".join(
         [
             "FAILED tests/test_a.py::test_primary - AssertionError: primary failed",
@@ -622,3 +642,65 @@ def test_secondary_js_exception_captures_trailing_frames():
     assert len(capped.additional_diagnoses) == 15
     assert capped.additional_diagnoses[0].stack_trace == ("at fn0 (src/m0.js:0:1)",)
     assert capped.additional_diagnoses[1].stack_trace == ("at fn1 (src/m1.js:1:1)",)
+
+
+def test_pytest_sections_keep_their_own_frames():
+    log = (
+        "____ test_one ____\n"
+        "tests/test_a.py:10: in test_one\n"
+        "E   AssertionError: first\n"
+        "____ test_two ____\n"
+        "tests/test_b.py:20: in test_two\n"
+        "E   AssertionError: second\n"
+    )
+    res = classify_log(log, "downloaded", include_additional=True)
+    assert res.stack_trace == ('File "tests/test_a.py", line 10, in test_one',)
+    assert len(res.additional_diagnoses) == 1
+    assert res.additional_diagnoses[0].stack_trace == (
+        'File "tests/test_b.py", line 20, in test_two',
+    )
+
+
+def test_warnings_do_not_break_or_leak_js_frames():
+    log = (
+        "TypeError: first failure\n"
+        "::warning::deprecated runtime\n"
+        "    at firstFn (src/first.js:1:1)\n"
+        "::warning::another warning\n"
+        "TypeError: second failure\n"
+        "    at secondFn (src/second.js:2:2)\n"
+    )
+    res = classify_log(log, "downloaded", include_additional=True)
+    assert res.stack_trace == ("at firstFn (src/first.js:1:1)",)
+    assert len(res.additional_diagnoses) == 1
+    assert res.additional_diagnoses[0].stack_trace == (
+        "at secondFn (src/second.js:2:2)",
+    )
+
+
+def test_echoed_exception_before_python_traceback_keeps_its_frames():
+    same_log = (
+        "ValueError: boom\n"
+        "Traceback (most recent call last):\n"
+        '  File "src/app.py", line 10, in run\n'
+        "ValueError: boom\n"
+    )
+    same = classify_log(same_log, "downloaded", include_additional=True)
+    assert same.message == "ValueError: boom"
+    assert same.stack_trace == (
+        "Traceback (most recent call last):",
+        'File "src/app.py", line 10, in run',
+    )
+    assert same.additional_diagnoses == ()
+
+    diff_log = (
+        "TypeError: unrelated\n"
+        "Traceback (most recent call last):\n"
+        '  File "src/app.py", line 10, in run\n'
+        "ValueError: boom\n"
+    )
+    diff = classify_log(diff_log, "downloaded", include_additional=True)
+    assert diff.message == "TypeError: unrelated"
+    assert diff.stack_trace == ()
+    assert len(diff.additional_diagnoses) == 1
+    assert diff.additional_diagnoses[0].message == "ValueError: boom"
