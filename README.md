@@ -41,6 +41,24 @@ If you select an earlier attempt, the failed run count still reflects the
 latest outcome. FailMatrix only warns about a failed run with no recorded
 failed checks when it collected the latest attempt.
 
+## GitHub Action
+
+To generate a report on demand, copy the [manual workflow example](examples/github-action.yml)
+into `.github/workflows/` and replace its placeholder ref with a reviewed
+commit SHA containing `action.yml`. The action runs on Ubuntu and installs
+FailMatrix **0.1.2** from PyPI in a fresh environment.
+
+Supply a GitHub.com PR or workflow run `url` and a read-only `token`. The
+example grants `actions: read`, `contents: read`, and `pull-requests: read`.
+Use a token authorized for the target repository. The job token is scoped to
+the repository running the workflow.
+
+The `report-path` output points to a Markdown file on the runner. The `status`
+output is `complete_for_collected_runs` or `incomplete`. A report-generation
+error fails the step with `status=error` and an empty path. The example uploads
+the report as a short-lived artifact. Review its contents and access before
+sharing it. The action reads CI data without checking out PR code.
+
 ## Real-world results
 
 | Public source | What validation observed |
