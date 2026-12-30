@@ -5,6 +5,34 @@ import pytest
 from failmatrix.classification import classify_log
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def test_multiple_failures_keep_distinct_tests_exceptions_and_frames():
+    log = (FIXTURES / "multiple_pytest_failures.log").read_text(encoding="utf-8")
+    legacy = classify_log(log, "downloaded")
+    result = classify_log(log, "downloaded", include_additional=True)
+    assert result.fingerprint == legacy.fingerprint
+    assert result.primary_test_id == "tests/io/test_csv.py::test_quoted_values"
+    (other,) = result.additional_diagnoses
+    assert other.exception_type == "NotImplementedError"
+    assert "test_sparse_slice" in other.stack_trace[-1]
+    assert other.fingerprint != result.fingerprint
+
+
+def test_additional_diagnoses_do_not_merge_distinct_tests_with_same_exception():
+    lines = [
+        f"FAILED tests/check.py::test_{i} - AssertionError: expected result"
+        for i in range(18)
+    ]
+    log = "\n".join([*lines[:2], lines[1], *lines[2:], "dangling"])
+    result = classify_log(log, "truncated", include_additional=True)
+    assert result.evidence_status == "truncated"
+    assert result.diagnoses_limited
+    assert len(result.additional_diagnoses) == 15
+    assert len({item.fingerprint for item in result.additional_diagnoses}) == 15
+    assert result.additional_diagnoses[0].test_id == "tests/check.py::test_1"
+
+
 CONTAINER_ERROR = (
     "Executing the custom container implementation failed. "
     "Please contact your self hosted runner administrator."

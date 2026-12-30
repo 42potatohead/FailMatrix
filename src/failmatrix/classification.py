@@ -156,6 +156,20 @@ _SUPPORTED = {"downloaded", "truncated", "timed_out", "interrupted"}
 
 
 @dataclass(frozen=True)
+class Diagnosis:
+    category: str
+    message: str
+    test_id: str | None
+    exception_type: str | None
+    stack_trace: tuple[str, ...]
+    failed_step: str | None
+    fingerprint: str
+
+
+_MAX_DIAGNOSES = 16
+
+
+@dataclass(frozen=True)
 class Classification:
     evidence_status: str
     category: str | None = None
@@ -166,6 +180,8 @@ class Classification:
     failed_step: str | None = None
     fingerprint: str | None = None
     primary_test_id: str | None = None
+    additional_diagnoses: tuple[Diagnosis, ...] = ()
+    diagnoses_limited: bool = False
 
 
 @dataclass(frozen=True)
@@ -228,6 +244,7 @@ def classify_log(
     failed_step: str | None = None,
     *,
     failed_step_only: bool = False,
+    include_additional: bool = False,
 ) -> Classification:
     """Classify the strongest observed failure and retain evidence provenance."""
     if log_status not in _SUPPORTED or not log:
@@ -239,6 +256,53 @@ def classify_log(
         lines = lines[:-1]
 
     finding = None
+    diagnoses: dict[tuple[str, str | None, str | None, str, str], Diagnosis] = {}
+    diagnoses_limited = False
+
+    def record(candidate: _Finding) -> None:
+        nonlocal diagnoses_limited
+        test = candidate.test_id
+        if (
+            candidate.strength < 3 and not (candidate.exception and candidate.trace)
+        ) or not (
+            (test and "::" in test)
+            or _LOCATION.match(candidate.message)
+            or (candidate.exception and failure_frame(candidate.trace))
+        ):
+            return
+        if len(candidate.message) > 2048 or (test and len(test) > 512):
+            diagnoses_limited = True
+            return
+        digest = _fingerprint(candidate, test)
+        # A repeated short summary may omit the frame from the detailed failure.
+        # Keep separate anchored frames when both records supply them.
+        identity = (
+            candidate.category,
+            test,
+            candidate.exception,
+            _normalize(candidate.message),
+        )
+        key = (*identity, digest if candidate.trace else "")
+        if key in diagnoses:
+            return
+        summary_key = (*identity, "")
+        if candidate.trace:
+            diagnoses.pop(summary_key, None)
+        elif any(item[:4] == identity for item in diagnoses):
+            return
+        if len(diagnoses) >= _MAX_DIAGNOSES:
+            diagnoses_limited = True
+            return
+        diagnoses[key] = Diagnosis(
+            candidate.category,
+            candidate.message,
+            test,
+            candidate.exception,
+            tuple(frame[:512] for frame in candidate.trace[-8:]),
+            failed_step if failed_step_only else candidate.step,
+            digest,
+        )
+
     test_ids: list[str] = []
     step = None
     preamble_depth = 0  # Groups open since a runner step header, that one included.
@@ -395,6 +459,8 @@ def classify_log(
             else (),
             strength,
         )
+        if include_additional:
+            record(candidate)
         if summary:
             # A pytest summary identifies this line, not a new failure section.
             test_id = None
@@ -445,6 +511,19 @@ def classify_log(
             if failed_step_only or matches_failed_step(finding.step)
             else None
         )
+    fingerprint = _fingerprint(finding, primary_test)
+    additional = tuple(
+        diagnosis
+        for diagnosis in diagnoses.values()
+        if diagnosis.fingerprint != fingerprint
+        and not (
+            diagnosis.test_id == primary_test
+            and diagnosis.category == finding.category
+            and diagnosis.exception_type == finding.exception
+            and _normalize(diagnosis.message) == _normalize(finding.message)
+            and (not diagnosis.stack_trace or not finding.trace)
+        )
+    )
     return Classification(
         log_status,
         finding.category,
@@ -453,6 +532,8 @@ def classify_log(
         finding.exception,
         finding.trace,
         evidence_step,
-        _fingerprint(finding, primary_test),
+        fingerprint,
         primary_test,
+        additional,
+        diagnoses_limited,
     )

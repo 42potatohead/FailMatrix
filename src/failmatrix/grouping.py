@@ -88,6 +88,7 @@ def _classify_job(job: Job) -> Classification:
         job.log_status,
         step,
         failed_step_only=job.log_scope == "failed_step",
+        include_additional=True,
     )
 
 
