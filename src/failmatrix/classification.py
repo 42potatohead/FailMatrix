@@ -222,7 +222,7 @@ def classify_log(
     finding = None
     test_ids: list[str] = []
     step = None
-    group_depth = 0
+    preamble_depth = 0  # Groups open since a runner step header, that one included.
     step_ids: list[str] = []
     confirmed_ids: list[str] = []
     finding_ids: list[str] = []
@@ -243,15 +243,21 @@ def classify_log(
     for raw in lines:
         content = _TIMESTAMP.sub("", _ANSI.sub("", raw))
         line = content.strip()
-        if line in {"##[endgroup]", "::endgroup::"}:
-            group_depth = max(0, group_depth - 1)
+        if line == "::endgroup::" or line.startswith("::group::"):
             continue
-        if line.startswith(("##[group]", "::group::")):
-            runner_header = group_depth == 0 and line.startswith("##[group]")
-            group_depth += 1
+        if line == "##[endgroup]":
+            preamble_depth = max(0, preamble_depth - 1)
+            continue
+        if line.startswith("##[group]"):
             label = line.removeprefix("##[group]").strip()
-            if runner_header and label.lower().startswith(("run ", "post ")):
-                # The runner closes its command preamble before step output.
+            runner_header = preamble_depth == 0 and label.lower().startswith(
+                ("run ", "post ")
+            )
+            if runner_header or preamble_depth:
+                # The runner closes its command preamble before step output. A group
+                # of the step itself isn't counted, since a step can leave it open.
+                preamble_depth += 1
+            if runner_header:
                 # Keep the label until the next runner step header.
                 step = label
                 step_ids = []
