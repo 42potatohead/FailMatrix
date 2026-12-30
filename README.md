@@ -142,8 +142,9 @@ support a baseline verdict. FailMatrix reports four possible verdicts:
   baseline and the collected evidence contains no conflicting candidate.
 - **Observed pre-existing failure:** A comparable baseline reproduced the same
   normalized failure.
-- **Possible flaky behavior:** A comparable later PR attempt passed, or one
-  baseline run both passed and reproduced the same failure across attempts.
+- **Possible flaky behavior:** A comparable later attempt passed after a test
+  failure in the same PR run, or after a matching test failure in the same
+  baseline run. Timeouts and infrastructure failures alone do not qualify.
 - **Inconclusive:** The available evidence supports no stronger verdict.
 
 A verdict describes the collected evidence. It cannot establish what caused a
@@ -159,7 +160,8 @@ passing baselines.
 - PR collection permits up to 300 requests including retries and shares a
   180-second network deadline with baseline reads. Job logs are capped at
   1 MiB each and 10 MiB total, with a separate 4 MiB baseline log budget.
-- A known oversized job log can fall back to a single identified failed step.
+- A known oversized job log can fall back to a single identified failed step, for
+  a baseline job too.
   Partial logs can still support a classification, but cannot establish a
   supported group. Unfamiliar tooling may produce an unknown or insufficient
   result. Counts cover only collected evidence.

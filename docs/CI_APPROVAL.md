@@ -38,7 +38,6 @@ gh api repos/Mohit-25-tech/FailMatrix/actions/permissions/fork-pr-contributor-ap
 | --- | --- | --- | --- |
 | **CI** (`Tests` × 6, `quality`, `dependency-review`) | `pull_request`, `push` | Waits for maintainer approval (`action_required`) | Automatic |
 | **CodeQL** (`analyze`) | `pull_request`, `push` | Waits for maintainer approval (`action_required`) | Automatic |
-| **Gemini advisory PR review** | `pull_request_target` (trusted `main` only) | Automatic (drafts skipped) | N/A |
 | **Copilot** and **CodeRabbit** | GitHub App integrations | Automatic | N/A |
 | **OpenSSF Scorecard** | `push` to `main`, schedule, manual | N/A | Automatic |
 
@@ -63,9 +62,9 @@ When an external fork PR opens or receives a new commit (`synchronize`):
   (`quality`, `analyze`, `dependency-review`, and all six `Tests (OS, Python)`
   matrix jobs), along with `strict_required_status_checks_policy: true` and
   CodeQL scanning.
-- **No untrusted `pull_request_target` execution**: `gemini-review.yml` checks
-  out only the trusted `main` commit (`github.sha`) in isolated Python (`-I`)
-  and reads PR evidence strictly as untrusted data.
+- **Merge comments**: `pr-merged.yml` uses `pull_request_target` only for
+  closed PRs and posts only after a merge. It reads event metadata without
+  checking out or executing contributor code.
 - **Why not a workflow-YAML or `environment` gate?** On `pull_request`, a fork
   PR can edit `.github/workflows/*.yml` and remove any YAML-level job gate or
   `environment:` requirement. GitHub's repository-level

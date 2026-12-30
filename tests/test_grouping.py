@@ -275,3 +275,30 @@ def test_boolean_pr_number_gives_no_revision():
     data.pull_request["number"] = True
     report, _ = group_failures(data)
     assert report.revision is None
+
+
+def test_bazel_failures_group_by_target_and_outcome_without_action_counts():
+    target = "//tests/math:sum_test (Aborted)"
+    summary = "INFO: Build completed, 1 test FAILED, 24240 total actions"
+    log = f"FAIL: {target}\n{summary}"
+    detail = f"FAIL: {target}\nAssertionError: expected 3\n{summary}"
+    run = workflow(
+        100,
+        [
+            failed_job(1, log),
+            failed_job(2, log.replace("24240", "24241")),
+            failed_job(3, log.replace(":sum_test", ":other_test")),
+            failed_job(4, log.replace("Aborted", "Timed out")),
+            failed_job(5, detail),
+            failed_job(6, detail.replace("24240", "24241")),
+            failed_job(7, detail.replace(":sum_test", ":")),
+            failed_job(8, log.replace("sum_test", "[redacted]")),
+            failed_job(9, "FAIL: test_add (example.Class)"),
+        ],
+    )
+    report, _ = group_failures(evidence(run))
+    assert [item.occurrence.job_id for item in report.ungrouped] == [7, 8, 9]
+    assert all(item.reason == "insufficient_evidence" for item in report.ungrouped)
+    assert sorted(
+        [item.job_id for item in group.occurrences] for group in report.groups
+    ) == [[1, 2], [3], [4], [5, 6]]
