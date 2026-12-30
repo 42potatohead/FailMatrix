@@ -37,6 +37,10 @@ when GitHub still has the logs. Use a PR URL for the current head and available
 merge revision, a workflow URL to inspect that run, or append `/attempts/N` to
 select one attempt. Supply a PR URL when you want the broadest base comparison.
 
+If you select an earlier attempt, the failed run count still reflects the
+latest outcome. FailMatrix only warns about a failed run with no recorded
+failed checks when it collected the latest attempt.
+
 ## Real-world results
 
 | Public source | What validation observed |
