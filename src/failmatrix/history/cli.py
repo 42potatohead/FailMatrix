@@ -9,6 +9,7 @@ import typer
 
 from failmatrix.history.models import HistoryError
 from failmatrix.history.storage import SQLiteStore
+from failmatrix.history.test_results import read_manifest
 
 app = typer.Typer(
     help="Query and manage saved CI history.", invoke_without_command=True
@@ -111,6 +112,33 @@ def status(ctx: typer.Context) -> None:
         if version is None
         else f"History schema {version}."
     )
+
+
+@app.command("import-test-results")
+def import_test_results(
+    ctx: typer.Context,
+    manifest: Annotated[Path, typer.Argument(help="Local JSON test-result manifest.")],
+    trust_source: Annotated[
+        bool,
+        typer.Option(
+            "--trust-source", help="Confirm this report's producer is trusted."
+        ),
+    ] = False,
+    allow_private_history: Annotated[
+        bool, typer.Option("--allow-private-history", help="Allow non-public results.")
+    ] = False,
+) -> None:
+    """Import explicit outcomes for a saved GitHub job."""
+    if not trust_source:
+        raise typer.BadParameter(
+            "Use --trust-source after verifying the report producer."
+        )
+    try:
+        data = read_manifest(manifest)
+        ctx.obj.import_test_results(data, allow_private=allow_private_history)
+    except HistoryError as error:
+        report_error(error)
+    typer.echo("Test results imported.")
 
 
 @app.command()
