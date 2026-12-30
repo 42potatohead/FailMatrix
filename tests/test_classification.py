@@ -215,7 +215,12 @@ SPHINX = "sphinx.errors.SphinxParallelError: RuntimeError: Unexpected exception 
     [
         (CAPACITY, "resource"),
         (f"##[error]{CAPACITY}", "resource"),
+        (
+            "##[error]Failed to launch runner: failed to create fleet: denied",
+            "resource",
+        ),
         (SPHINX, "build"),
+        (f"##[error]{SPHINX}", "build"),
         ("sphinx.errors.ExtensionError: Could not import extension demo", "build"),
         ("urllib.error.HTTPError: HTTP Error 401: Unauthorized", "permission"),
         ("urllib.error.HTTPError: HTTP Error 403: Forbidden", "permission"),
@@ -229,6 +234,9 @@ SPHINX = "sphinx.errors.SphinxParallelError: RuntimeError: Unexpected exception 
         # GitHub sends 403 for a rate limit too.
         ("gh: API rate limit exceeded for user ID 1. (HTTP 403)", "network"),
         ("urllib.error.HTTPError: HTTP Error 403: rate limit exceeded", "network"),
+        ("403 API rate limit of 5000 still exceeded until 10:00 (HTTP 403)", "network"),
+        # A server says this when it refuses, so it is no announcement of a retry.
+        ("Error: HTTP 429 Too Many Requests: retry after 35", "network"),
     ],
 )
 def test_classifies_runner_sphinx_and_http_failures(line, category):
@@ -242,11 +250,13 @@ def test_classifies_runner_sphinx_and_http_failures(line, category):
     [
         ("AssertionError: expected HTTP Error 403, got 200", "test"),
         ("AssertionError: expected HTTP 429, got 200", "test"),
+        ("Assertion failed: got HTTP 429", "test"),
         ("FAILED tests/test_a.py::test_b - assert 'HTTP Error 429' in ''", "test"),
         ("AssertionError: InsufficientInstanceCapacity was not raised", "test"),
         ("urllib.error.HTTPError: HTTP Error 503: Backend unavailable", "unknown"),
         ("sphinx.errors.SphinxParallelError: TimeoutError: timed out", "timeout"),
         ("Got HTTP 429, retrying in 5 seconds", None),
+        ("HTTP 429, retry in 5s", None),
         ("Rate limit exceeded, will retry in 5 seconds", None),
         ("Collected 429 requests", None),
         ("loading extension sphinx.errors.demo", None),

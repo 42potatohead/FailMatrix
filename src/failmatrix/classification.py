@@ -68,10 +68,10 @@ _RULES = tuple(
             # GitHub sends 403 for a rate limit too, so this goes before permission.
             # A test that asserts one, and a retry of one, is no such failure.
             "network",
-            r"^(?!.*\b(?:AssertionError|assert|retrying|will retry)\b)"
+            r"^(?!.*\b(?:AssertionError|assert(?:ion)?|retrying|retry in|will retry)\b)"
             r".*(?:\bHTTP (?:Error )?429\b|\breturned error: 429\b"
             r"|\b429:? (?:Client Error: )?Too Many Requests\b|\btoomanyrequests:"
-            r"|\brate limit (?:already )?exceeded\b"
+            r"|\brate limit (?:already |of \d+ still )?exceeded\b"
             r"|\bexceeded a secondary rate limit\b)",
         ),
         (
@@ -143,7 +143,8 @@ _RULES = tuple(
         (
             "resource",
             r"\bInsufficient(?:Instance|Host)?Capacity\b"
-            r"|\bno capacity for (?:the )?instance types?\b",
+            r"|\bno capacity for (?:the )?instance types?\b"
+            r"|^(?:error:\s*)?failed to (?:launch|provision) (?:the )?runner\b",
         ),
         ("build", r"^sphinx\.errors\.\w+(?::|$)"),
     )
