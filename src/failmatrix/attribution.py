@@ -117,6 +117,24 @@ def _passed(pr: Job, other: Job) -> bool:
     )
 
 
+def _executed_test_failure(job: Job, group: FailureGroup) -> bool:
+    steps = _steps(job)
+    return (
+        group.category == "test"
+        and job.metadata.get("status") == "completed"
+        and job.metadata.get("conclusion") == "failure"
+        and any(outcome == "failure" for _, _, outcome in steps)
+        and all(outcome != "timed_out" for _, _, outcome in steps)
+    )
+
+
+def _same_attempt_configuration(first: Attempt, later: Attempt) -> bool:
+    return all(
+        first.metadata.get(field) == later.metadata.get(field)
+        for field in ("head_sha", "workflow_id", "path", "referenced_workflows")
+    )
+
+
 def _workflow_path(run: Run) -> str:
     return (run.metadata.get("path") or "").partition("@")[0]
 
@@ -395,9 +413,11 @@ def attribute_failures(
 
             for rerun in run.attempts:
                 if (
-                    rerun.number <= attempt.number
-                    or rerun.metadata.get("head_sha")
-                    != attempt.metadata.get("head_sha")
+                    not _executed_test_failure(job, group)
+                    or rerun.number <= attempt.number
+                    or not _same_attempt_configuration(attempt, rerun)
+                    or _pr_execution_sha(evidence, Run(rerun.metadata, []), sha)
+                    != source
                     or rerun.metadata.get("status") != "completed"
                 ):
                     continue
@@ -437,6 +457,8 @@ def attribute_failures(
             passed = False
             blocked = False
             first_ref = len(refs)
+            matching_test_attempts: dict[int, int] = {}
+            passing_attempts: dict[int, int] = {}
             for baseline in relevant:
                 if not baseline_blob or _workflow_path(baseline) != path:
                     refs.append(
@@ -499,6 +521,10 @@ def attribute_failures(
                                 baseline, baseline_attempt, other, "passing_baseline"
                             )
                         )
+                        run_id = baseline.metadata["id"]
+                        passing_attempts[run_id] = max(
+                            passing_attempts.get(run_id, 0), baseline_attempt.number
+                        )
                         passed = True
                         continue
                     if other.metadata.get("conclusion") in {"failure", "timed_out"}:
@@ -506,6 +532,12 @@ def attribute_failures(
                         if seen is not None and seen == group.fingerprint:
                             matches = True
                             relation = "matching_baseline_failure"
+                            if _executed_test_failure(other, group):
+                                run_id = baseline.metadata["id"]
+                                number = baseline_attempt.number
+                                matching_test_attempts[run_id] = min(
+                                    matching_test_attempts.get(run_id, number), number
+                                )
                         elif seen:
                             relation = "different_failure"
                             reasons.add("Baseline failure fingerprint differs.")
@@ -538,16 +570,14 @@ def attribute_failures(
                         )
                         blocked = True
             all_pass &= passed and not blocked
-            relations: dict[int, set[str]] = {}
             for index in range(first_ref, len(refs)):
                 ref = refs[index]
                 refs[index] = replace(
                     ref, pr_job_id=occurrence.job_id, workflow_blob_sha=baseline_blob
                 )
-                relations.setdefault(ref.run_id, set()).add(ref.relation)
-            mixed |= any(
-                {"passing_baseline", "matching_baseline_failure"} <= observed
-                for observed in relations.values()
+            mixed |= _executed_test_failure(job, group) and any(
+                passing_attempts.get(run_id, 0) > attempt_number
+                for run_id, attempt_number in matching_test_attempts.items()
             )
 
         baselines = list(dict.fromkeys(refs))
@@ -558,7 +588,8 @@ def attribute_failures(
                 reasons.add("A later comparable attempt of the same PR run passed.")
             if mixed:
                 reasons.add(
-                    "The same baseline run passed and reproduced the failure on rerun."
+                    "A later attempt of the same baseline run passed "
+                    "after the matching test failure."
                 )
         elif matches:
             verdict = "observed pre-existing failure"
