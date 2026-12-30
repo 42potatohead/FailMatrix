@@ -9,6 +9,7 @@ import httpx
 import typer
 
 from failmatrix.attribution import attribute_failures
+from failmatrix.comparison_cli import compare
 from failmatrix.flaky_cli import flaky
 from failmatrix.github import GitHubClient, GitHubError, github_token, parse_target
 from failmatrix.grouping import group_failures
@@ -27,6 +28,7 @@ app = typer.Typer(
 )
 app.add_typer(history_app, name="history")
 app.command()(flaky)
+app.command()(compare)
 
 
 def _version_flag(enabled: bool) -> None:
