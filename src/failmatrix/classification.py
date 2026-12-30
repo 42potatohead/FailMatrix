@@ -345,6 +345,9 @@ def classify_log(
             strength = 2
         elif exception and not exception["message"]:
             strength = 2
+        elif category == "test" and exception and not test_id and step_ids:
+            # An unscoped assertion after a summary cannot outrank the named test.
+            strength = 2
         if test and not exception:
             strength = 2
         if re.match(r"^npm (?:error|ERR!) code \S+$", message, re.I):
@@ -360,6 +363,10 @@ def classify_log(
             else (),
             strength,
         )
+        if summary:
+            # A pytest summary identifies this line, not a new failure section.
+            test_id = None
+            source_assertion = None
         if finding is None or (
             not failed_step_only and matches_failed_step(candidate.step),
             candidate.strength,
