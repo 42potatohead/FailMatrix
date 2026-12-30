@@ -262,7 +262,7 @@ def test_legacy_database_and_offline_cli(tmp_path, monkeypatch):
     old = runner.invoke(app, [*args, "--trust-source"])
     assert old.exit_code == 1 and "history init" in old.stderr
     assert runner.invoke(app, [*base, "init"]).exit_code == 0
-    assert store.status() == 2
+    assert store.status() == len(migrations)
     assert runner.invoke(app, [*args, "--trust-source"]).exit_code == 0
     result = runner.invoke(app, ["flaky", "--db", str(path), "--format", "json"])
     assert result.exit_code == 0, result.output

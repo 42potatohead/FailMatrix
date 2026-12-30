@@ -128,6 +128,9 @@ and execution metadata locally, then query with `failmatrix history`. See the
 Use [historical flaky test detection](docs/FLAKY.md) to compare explicitly
 reported test outcomes from comparable attempts.
 
+Use [cross-PR comparison](docs/COMPARISON.md) to find supported signatures
+shared by pull requests or compare saved revisions offline.
+
 ## How to read the results
 
 On `main`, reports can show additional diagnoses from the same job when

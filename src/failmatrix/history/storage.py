@@ -10,6 +10,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
+from failmatrix.comparison import MAX_OBSERVATIONS, LinkedAttempt, Observation, Revision
 from failmatrix.history.models import (
     FINGERPRINT_VERSION,
     AttemptRecord,
@@ -19,7 +20,7 @@ from failmatrix.history.models import (
 from failmatrix.history.test_results import TestManifest
 
 _APPLICATION_ID = 0x464D4853
-_MIGRATIONS = ("001_initial.sql", "002_test_outcomes.sql")
+_MIGRATIONS = ("001_initial.sql", "002_test_outcomes.sql", "003_pr_comparison.sql")
 
 
 def default_db() -> Path:
@@ -129,7 +130,13 @@ class SQLiteStore:
         with self._connection() as db:
             return int(db.execute("PRAGMA user_version").fetchone()[0])
 
-    def save(self, repository: Repository, records: Iterable[AttemptRecord]) -> None:
+    def save(
+        self,
+        repository: Repository,
+        records: Iterable[AttemptRecord],
+        *,
+        comparison: tuple[Revision, list[LinkedAttempt]] | None = None,
+    ) -> None:
         with self._connection(write=True, initialize=True) as db:
             db.execute(
                 """INSERT INTO repositories(github_id, slug, visibility)
@@ -143,6 +150,198 @@ class SQLiteStore:
             ).fetchone()[0]
             for attempt in records:
                 self._save_attempt(db, repo_id, attempt)
+            if comparison is not None:
+                self._save_comparison(db, repo_id, *comparison)
+
+    @staticmethod
+    def _save_comparison(
+        db: sqlite3.Connection,
+        repo_id: int,
+        revision: Revision,
+        links: list[LinkedAttempt],
+    ) -> None:
+        revision_id = db.execute(
+            """INSERT INTO pr_revisions(repository_id, number, head_sha, base_sha,
+                                        observed_at, complete)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(repository_id, number, head_sha, base_sha) DO UPDATE SET
+                observed_at=excluded.observed_at, complete=excluded.complete
+            RETURNING id""",
+            (
+                repo_id,
+                revision.number,
+                revision.head,
+                revision.base,
+                revision.observed_at,
+                revision.complete,
+            ),
+        ).fetchone()[0]
+        for link in links:
+            record = link.record
+            attempt_id = db.execute(
+                """SELECT a.id FROM attempts a JOIN runs r ON r.id=a.run_id
+                WHERE r.repository_id=? AND r.github_id=? AND a.number=?
+                    AND a.head_sha=?""",
+                (repo_id, record.run_id, record.number, record.head_sha),
+            ).fetchone()
+            if attempt_id is None:
+                raise HistoryError(
+                    "PR association requires a matching workflow attempt."
+                )
+            db.execute(
+                """INSERT INTO pr_attempts(revision_id, attempt_id, workflow_digest,
+                                          provenance, complete) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(revision_id, attempt_id) DO UPDATE SET
+                    context_conflict=pr_attempts.context_conflict OR coalesce(
+                        pr_attempts.workflow_digest<>excluded.workflow_digest, 0),
+                    workflow_digest=CASE
+                        WHEN pr_attempts.context_conflict THEN NULL
+                        WHEN pr_attempts.workflow_digest IS NULL
+                            THEN excluded.workflow_digest
+                        WHEN excluded.workflow_digest IS NULL
+                            THEN pr_attempts.workflow_digest
+                        WHEN pr_attempts.workflow_digest=excluded.workflow_digest
+                            THEN pr_attempts.workflow_digest ELSE NULL END,
+                    complete=excluded.complete""",
+                (
+                    revision_id,
+                    attempt_id[0],
+                    link.workflow_digest,
+                    link.provenance,
+                    link.complete,
+                ),
+            )
+            for (job_id, fingerprint), step in link.steps.items():
+                db.execute(
+                    """INSERT INTO comparison_job_contexts
+                    SELECT j.id, o.fingerprint_version, o.fingerprint, ?
+                    FROM jobs j JOIN occurrences o ON o.job_id=j.id
+                    WHERE j.attempt_id=? AND j.github_id=? AND o.fingerprint_version=?
+                        AND o.fingerprint=?
+                    ON CONFLICT DO UPDATE SET step_number=CASE
+                        WHEN comparison_job_contexts.step_number=excluded.step_number
+                            THEN excluded.step_number ELSE NULL END""",
+                    (step, attempt_id[0], job_id, FINGERPRINT_VERSION, fingerprint),
+                )
+
+    def comparison_repository(
+        self, slug: str, allow_private: bool
+    ) -> Repository | None:
+        if self.status() is None:
+            return None
+        with self._connection() as db:
+            rows = db.execute(
+                """SELECT github_id, slug, visibility FROM repositories
+                WHERE slug=? LIMIT 2""",
+                (slug,),
+            ).fetchall()
+        if len(rows) > 1:
+            raise HistoryError("Repository name is ambiguous in history.")
+        if not rows:
+            return None
+        repo = Repository(*rows[0])
+        if repo.visibility != "public" and not allow_private:
+            raise HistoryError(
+                "Use --allow-private-history to compare non-public history."
+            )
+        return repo
+
+    def comparison_rows(
+        self, repo: Repository, selected: list[int], limit: int
+    ) -> tuple[list[Revision], list[Observation], bool]:
+        if self.status() != 3:
+            return [], [], False
+        selection = ",".join("?" for _ in selected)
+        predicate = f" AND p.number IN ({selection})" if selected else ""
+        with self._connection() as db:
+            revisions = db.execute(
+                f"""SELECT p.* FROM pr_revisions p
+                JOIN repositories r ON r.id=p.repository_id
+                WHERE r.github_id=? AND r.visibility=? {predicate}
+                    AND p.id=(SELECT q.id FROM pr_revisions q
+                        WHERE q.repository_id=p.repository_id AND q.number=p.number
+                        ORDER BY q.observed_at DESC, q.id DESC LIMIT 1)
+                ORDER BY p.observed_at DESC, p.number LIMIT ?""",
+                (repo.github_id, repo.visibility, *selected, limit),
+            ).fetchall()
+            if not revisions:
+                return [], [], False
+            placeholders = ",".join("?" for _ in revisions)
+            rows = db.execute(
+                f"""SELECT p.number AS pr, p.base_sha AS base, r.github_id AS run_id,
+                    a.number AS attempt, j.github_id AS job_id, r.workflow_id,
+                    r.workflow_path, l.workflow_digest, r.event, l.provenance,
+                    l.complete AS inventory_complete,
+                    a.status AS attempt_status, a.conclusion AS attempt_conclusion,
+                    j.name, j.configuration, j.status, j.conclusion, j.started_at,
+                    j.log_status, j.log_scope, o.fingerprint_version AS version,
+                    o.fingerprint, o.category, c.step_number AS step
+                FROM pr_revisions p JOIN pr_attempts l ON l.revision_id=p.id
+                JOIN attempts a ON a.id=l.attempt_id
+                JOIN runs r ON r.id=a.run_id AND r.repository_id=p.repository_id
+                JOIN jobs j ON j.attempt_id=a.id
+                LEFT JOIN occurrences o ON o.job_id=j.id
+                LEFT JOIN comparison_job_contexts c
+                    USING (job_id, fingerprint_version, fingerprint)
+                WHERE p.id IN ({placeholders})
+                ORDER BY p.number, r.github_id, a.number, j.github_id,
+                         o.fingerprint_version, o.fingerprint LIMIT ?""",
+                (*[row["id"] for row in revisions], MAX_OBSERVATIONS + 1),
+            ).fetchall()
+        capped = len(rows) > MAX_OBSERVATIONS
+        return (
+            [
+                Revision(
+                    row["number"],
+                    row["head_sha"],
+                    row["base_sha"],
+                    row["observed_at"],
+                    bool(row["complete"]) and not capped,
+                )
+                for row in revisions
+            ],
+            [Observation(**dict(row)) for row in rows[:MAX_OBSERVATIONS]],
+            capped,
+        )
+
+    def comparison_cache(
+        self, repo: Repository, run: int, attempt: int, sha: str
+    ) -> dict[int, list[dict[str, Any]]]:
+        if not self.path.exists():
+            return {}
+        with self._connection() as db:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            context = (
+                "LEFT JOIN comparison_job_contexts c USING "
+                "(job_id, fingerprint_version, fingerprint)"
+                if version >= 3
+                else ""
+            )
+            step = "c.step_number" if version >= 3 else "NULL"
+            rows = db.execute(
+                f"""SELECT j.github_id, j.configuration, j.conclusion, j.log_status,
+                    j.log_scope,
+                    j.evidence_rank, o.fingerprint, o.category, {step} AS step
+                FROM repositories p JOIN runs r ON r.repository_id=p.id
+                JOIN attempts a ON a.run_id=r.id JOIN jobs j ON j.attempt_id=a.id
+                JOIN occurrences o ON o.job_id=j.id {context}
+                WHERE p.github_id=? AND p.visibility=? AND r.github_id=? AND a.number=?
+                    AND a.head_sha=? AND o.fingerprint_version=? LIMIT ?""",
+                (
+                    repo.github_id,
+                    repo.visibility,
+                    run,
+                    attempt,
+                    sha,
+                    FINGERPRINT_VERSION,
+                    MAX_OBSERVATIONS + 1,
+                ),
+            ).fetchall()
+        cached: dict[int, list[dict[str, Any]]] = {}
+        if len(rows) <= MAX_OBSERVATIONS:
+            for row in rows:
+                cached.setdefault(row["github_id"], []).append(dict(row))
+        return cached
 
     @staticmethod
     def _save_attempt(db: sqlite3.Connection, repo: int, record: AttemptRecord) -> None:
@@ -321,6 +520,12 @@ class SQLiteStore:
                 )
                 if not dry_run:
                     db.execute(f"DELETE FROM {table} WHERE {condition}", params)
+            if not dry_run and db.execute("PRAGMA user_version").fetchone()[0] >= 3:
+                db.execute(
+                    """DELETE FROM pr_revisions WHERE observed_at < ? AND NOT EXISTS
+                    (SELECT 1 FROM pr_attempts WHERE revision_id=pr_revisions.id)""",
+                    (before,),
+                )
         return outcomes
 
     def forget(self, repo: str) -> int:
