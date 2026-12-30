@@ -66,6 +66,16 @@ _RULES = tuple(
             r"(?:allowed |regression )?threshold\b",
         ),
         (
+            # GitHub sends 403 for a rate limit too, so this goes before permission.
+            # A test that asserts one, and a retry of one, is no such failure.
+            "network",
+            r"^(?!.*\b(?:AssertionError|assert(?:ion)?|retrying|retry in|will retry)\b)"
+            r".*(?:\bHTTP (?:Error )?429\b|\breturned error: 429\b"
+            r"|\b429:? (?:Client Error: )?Too Many Requests\b|\btoomanyrequests:"
+            r"|\brate limit (?:already |of \d+ still )?exceeded\b"
+            r"|\bexceeded a secondary rate limit\b)",
+        ),
+        (
             "permission",
             r"permission denied|access denied|operation not permitted|\bEACCES\b"
             r"|PermissionError\b|authentication failed|authorization failed"
@@ -129,6 +139,15 @@ _RULES = tuple(
             r"\bAssertionError\b|assertion (?:failed|error)|\btests? failed\b"
             r"|^FAIL\s+\S.*\.(?:test|spec)\.\w+",
         ),
+        # After "test", so that an assertion about one of these stays a test failure.
+        ("permission", r"\bHTTP Error (?:401|403)\b"),
+        (
+            "resource",
+            r"\bInsufficient(?:Instance|Host)?Capacity\b"
+            r"|\bno capacity for (?:the )?instance types?\b"
+            r"|^(?:error:\s*)?failed to (?:launch|provision) (?:the )?runner\b",
+        ),
+        ("build", r"^sphinx\.errors\.\w+(?::|$)"),
     )
 )
 _GENERIC = re.compile(
