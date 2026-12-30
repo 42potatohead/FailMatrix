@@ -224,6 +224,21 @@ def test_redactor_handles_long_keyword_free_line_with_label_elsewhere():
     assert redacted == f"{long_line}\npassword=[redacted]\n"
 
 
+@pytest.mark.parametrize(
+    ("raw", "secret"),
+    [
+        ("plain line\npa\u017f\u017fword=MYSECRET\n", "MYSECRET"),
+        ("to\u212aen=KELVINSECRET", "KELVINSECRET"),
+        ("Ba\u017fic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+        ("coo\u212aie: session=COOKIEVAL", "COOKIEVAL"),
+    ],
+)
+def test_redactor_handles_unicode_casefold_secret_labels(raw, secret):
+    redacted = Redactor().text(raw)
+    assert secret not in redacted
+    assert "[redacted]" in redacted
+
+
 def test_invalid_baseline_list_returns_safe_error():
     def handler(_):
         return httpx.Response(200, json={"workflow_runs": "private-payload"})

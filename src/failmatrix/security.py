@@ -139,7 +139,9 @@ def _signed_url(match: re.Match[str]) -> str:
     return url
 
 
-def _redact_label_lines(value: str, keywords: tuple[str, ...]) -> str:
+def _redact_label_lines(
+    value: str, keywords: tuple[str, ...], *, is_ascii: bool = True
+) -> str:
     if "\n" not in value:
         return _LABEL.sub(r"\1" + REDACTED, value)
     parts = value.split("\n")
@@ -147,8 +149,9 @@ def _redact_label_lines(value: str, keywords: tuple[str, ...]) -> str:
     for index, line in enumerate(parts):
         if not line:
             continue
-        low = line.lower()
-        if any(keyword in low for keyword in keywords):
+        if (not is_ascii and not line.isascii()) or (
+            keywords and any(keyword in line.lower() for keyword in keywords)
+        ):
             redacted = _LABEL.sub(r"\1" + REDACTED, line)
             if redacted != line:
                 parts[index] = redacted
@@ -177,18 +180,21 @@ class Redactor:
             value = _URL.sub(_signed_url, value)
             if "@" in value:
                 value = _USERINFO.sub(r"\1" + REDACTED + "@", value)
+        is_ascii = value.isascii()
         lower = value.lower()
         active_secret_kws = tuple(
             keyword for keyword in _SECRET_KEYWORDS if keyword in lower
         )
-        if active_secret_kws and ("authorization" in lower or "cookie" in lower):
+        if (not is_ascii) or (
+            active_secret_kws and ("authorization" in lower or "cookie" in lower)
+        ):
             value = _HEADER.sub(r"\1" + REDACTED, value)
-        if "bearer" in lower or "basic" in lower:
+        if not is_ascii or "bearer" in lower or "basic" in lower:
             value = _AUTH.sub(r"\1 " + REDACTED, value)
-        if active_secret_kws:
+        if not is_ascii or active_secret_kws:
             if _SECRET_BLOCK_HINT.search(value):
                 value = _SECRET_BLOCK.sub(r"\1" + REDACTED, value)
-            value = _redact_label_lines(value, active_secret_kws)
+            value = _redact_label_lines(value, active_secret_kws, is_ascii=is_ascii)
         if any(prefix in value for prefix in _KNOWN_TOKEN_PREFIXES):
             value = _KNOWN_TOKEN.sub(REDACTED, value)
         if len(value) >= _TAG_MIN_LEN:
