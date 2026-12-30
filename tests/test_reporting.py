@@ -144,6 +144,38 @@ def _report_for(evidence):
     return build_report(evidence, grouping, classifications, attribution, Redactor())
 
 
+@pytest.mark.parametrize("markdown", [False, True])
+def test_reports_additional_diagnoses_with_truncated_evidence(markdown):
+    metadata = {
+        "id": 10,
+        "head_sha": SHA,
+        "status": "completed",
+        "conclusion": "failure",
+    }
+    job = Job(
+        {"id": 11, "status": "completed", "conclusion": "failure"},
+        "truncated",
+        "FAILED tests/test_csv.py::test_quotes - AssertionError: expected string\n"
+        "FAILED tests/test_sparse.py::test_slice - NotImplementedError: bad slice\n",
+        "failed_step",
+    )
+    report = _report_for(
+        Evidence(parse_target(URL), runs=[Run(metadata, [Attempt(1, metadata, [job])])])
+    )
+    encoded = json.loads(json.dumps(report))
+    result = encoded["runs"][0]["attempts"][0]["jobs"][0]["classification"]
+    assert (
+        result["additional_diagnoses"][0]["test_id"]
+        == "tests/test_sparse.py::test_slice"
+    )
+    assert encoded["summary"]["failed_check_count"] == 1
+    assert encoded["summary"]["analysis_status"] == "incomplete"
+    text = render_text(encoded, markdown=markdown)
+    assert "Additional job diagnoses" in text
+    assert "[truncated, failed step only]" in text
+    assert "NotImplementedError: bad slice" in text.replace("\\:", ":")
+
+
 @pytest.mark.parametrize("with_jobs", [False, True])
 def test_action_required_is_incomplete_without_counting_as_failure(with_jobs):
     gate = {"id": 10, "status": "completed", "conclusion": "action_required"}
