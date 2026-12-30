@@ -76,6 +76,39 @@ def test_extracts_test_context_and_python_trace():
     assert "test_cart.py" in result.stack_trace[1]
 
 
+def test_pytest_fingerprint_matches_traceback_at_the_innermost_frame():
+    log = (
+        "tests/test_a.py:10: in test_helper\n"
+        "src/mod.py:42: in helper\n"
+        "E   AssertionError: expected 2"
+    )
+    traceback = (
+        "Traceback (most recent call last):\n"
+        '  File "tests/test_b.py", line 20, in test_helper\n'
+        '  File "src/mod.py", line 42, in helper\n'
+        "AssertionError: expected 2"
+    )
+    fingerprint = classify_log(log, "downloaded").fingerprint
+    assert fingerprint == classify_log(traceback, "downloaded").fingerprint
+    other_site = log.replace("src/mod.py", "src/other.py")
+    assert fingerprint != classify_log(other_site, "downloaded").fingerprint
+
+
+def test_deep_pytest_trace_keeps_the_failing_frame_within_the_limit():
+    log = (
+        "tests/test_a.py:10: in test_helper\n" * 49
+        + "src/caller.py:20: in call\n"
+        + "src/wrapper.py:30: in wrap\n"
+        + "src/mod.py:42: in helper\n"
+        + "E   AssertionError: expected 2"
+    )
+    result = classify_log(log, "downloaded")
+    other = log.replace("caller.py", "other.py")
+    assert result.fingerprint == classify_log(other, "downloaded").fingerprint
+    assert len(result.stack_trace) == 50
+    assert result.stack_trace[-1] == 'File "src/mod.py", line 42, in helper'
+
+
 def test_extracts_dependency_failure_and_javascript_trace():
     log = (FIXTURES / "npm_ci_failure.log").read_text(encoding="utf-8")
     result = classify_log(log, "downloaded")
