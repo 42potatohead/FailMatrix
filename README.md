@@ -121,6 +121,9 @@ On `main`, pass `--save-history` to ingest to persist sanitized fingerprints
 and execution metadata locally, then query with `failmatrix history`. See the
 [history guide](docs/HISTORY_STORAGE.md) for filters, privacy and deletion.
 
+Use [historical flaky test detection](docs/FLAKY.md) to compare explicitly
+reported test outcomes from comparable attempts.
+
 ## How to read the results
 
 On `main`, reports can show additional diagnoses from the same job when
