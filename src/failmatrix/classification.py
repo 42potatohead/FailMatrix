@@ -318,12 +318,17 @@ def classify_log(
         if len(diagnoses) >= _MAX_DIAGNOSES:
             diagnoses_limited = True
             return
+        kept_trace = (
+            candidate.trace[-8:]
+            if candidate.trace and candidate.trace[0].startswith(_PYTHON_START)
+            else candidate.trace[:8]
+        )
         diagnoses[key] = Diagnosis(
             candidate.category,
             candidate.message,
             test,
             candidate.exception,
-            tuple(frame[:512] for frame in candidate.trace[-8:]),
+            tuple(frame[:512] for frame in kept_trace),
             failed_step if failed_step_only else candidate.step,
             digest,
         )
@@ -360,6 +365,18 @@ def classify_log(
     source_assertion = None
     cleanup = False
     attach_frames = False
+    attached_trailing = False
+    pending_diagnosis: _Finding | None = None
+    pending_trace: list[str] = []
+
+    def flush_pending() -> None:
+        nonlocal pending_diagnosis
+        if pending_diagnosis is not None:
+            if pending_trace:
+                record(replace(pending_diagnosis, trace=tuple(pending_trace)))
+            pending_diagnosis = None
+            pending_trace.clear()
+
     for raw in lines:
         content = _ANSI.sub("", raw) if has_ansi and "\x1b" in raw else raw
         if content and "0" <= content[0] <= "9":
@@ -385,6 +402,9 @@ def classify_log(
                     preamble_depth += 1
                 if runner_header:
                     # Keep the label until the next runner step header.
+                    flush_pending()
+                    attach_frames = False
+                    attached_trailing = False
                     step = label
                     step_ids = []
                     confirmed_ids = []
@@ -395,6 +415,9 @@ def classify_log(
                     cleanup = label.lower().startswith("post ")
                 continue
         if first in "Pp" and line.lower().startswith("post job cleanup"):
+            flush_pending()
+            attach_frames = False
+            attached_trailing = False
             cleanup = True
             continue
         if cleanup:
@@ -404,6 +427,7 @@ def classify_log(
         if (
             not marked_error
             and not attach_frames
+            and pending_diagnosis is None
             and first not in "_>●✕-"
             and not is_traceback
             and ".py:" not in line
@@ -420,6 +444,9 @@ def classify_log(
                 attach_frames = False
                 continue
         if _NOISE.match(line) or _DIAGNOSTIC_WARNING.match(line):
+            flush_pending()
+            attach_frames = False
+            attached_trailing = False
             continue
         if marked_error:
             line = _ERROR_MARKER.sub("", line)
@@ -438,11 +465,13 @@ def classify_log(
         test = _TEST.match(line)
         section = _UNDERSCORES.match(line)
         if section and section[1].startswith(("test", "Test")):
+            flush_pending()
             test_id = section[1]
             trace = []
             source_assertion = None
             continue
         if summary or test:
+            flush_pending()
             if summary:
                 test_id = summary[1]
             else:
@@ -454,6 +483,9 @@ def classify_log(
                 step_ids.append(test_id)
             trace = []
         if is_traceback:
+            flush_pending()
+            attach_frames = False
+            attached_trailing = False
             trace = [line]
             continue
         pytest_frame = _PYTEST_FRAME.match(line) if ".py:" in line else None
@@ -464,17 +496,25 @@ def classify_log(
                 frame = f'File "{filename}", line {number}'
                 if function:
                     frame += f", in {function}"
-            if len(trace) < 50:
-                trace.append(frame)
-            elif trace[0].startswith(_PYTHON_START) and frame.startswith('File "'):
-                # Keep the innermost Python frame even when the trace is capped.
-                trace[-1] = frame
-            if finding and attach_frames:
-                finding = replace(finding, trace=tuple(trace))
+            if pending_diagnosis is not None and len(pending_trace) < 50:
+                pending_trace.append(frame)
+            if attach_frames or pending_diagnosis is None:
+                if len(trace) < 50:
+                    trace.append(frame)
+                elif trace[0].startswith(_PYTHON_START) and frame.startswith('File "'):
+                    # Keep the innermost Python frame even when the trace is capped.
+                    trace[-1] = frame
+                if finding and attach_frames:
+                    finding = replace(finding, trace=tuple(trace))
+                    attached_trailing = True
             continue
+        flush_pending()
         if line.startswith(">") and line[1:].lstrip().startswith("assert "):
             source_assertion = line[1:].lstrip()
             continue
+        if attached_trailing:
+            trace = []
+            attached_trailing = False
         attach_frames = False
 
         message = (summary[2] or line) if summary else line
@@ -529,8 +569,12 @@ def classify_log(
             else (),
             strength,
         )
+        can_attach = bool(exception or (test_id and message.startswith("assert ")))
         if include_additional:
             record(candidate)
+            if can_attach and not candidate.trace:
+                pending_diagnosis = candidate
+                pending_trace.clear()
         if summary:
             # A pytest summary identifies this line, not a new failure section.
             test_id = None
@@ -545,14 +589,14 @@ def classify_log(
             finding = candidate
             finding_ids = step_ids
             finding_aliases = confirmed_ids
-            attach_frames = bool(
-                exception or (test_id and message.startswith("assert "))
-            )
+            attach_frames = can_attach
+            attached_trailing = False
             if attach_frames:
                 trace = list(candidate.trace)
                 continue
         trace = []
 
+    flush_pending()
     if finding is None:
         return Classification(
             log_status, test_ids=tuple(test_ids), failed_step=failed_step

@@ -532,3 +532,93 @@ def test_classify_log_fast_path_preserves_failures_in_large_and_ansi_logs():
         classify_log("sphinx.errors.SphinxError: bad ref\n", "downloaded").category
         == "build"
     )
+
+
+def test_secondary_js_exception_captures_trailing_frames():
+    js_msg = "TypeError: Cannot read properties of undefined (reading 'id')"
+    js_log = (
+        "FAILED tests/test_a.py::test_primary - AssertionError: primary failed\n"
+        f"{js_msg}\n"
+        "    at render (src/app.js:10:5)\n"
+        "    at main (src/main.js:20:3)\n"
+    )
+    res = classify_log(js_log, "downloaded", include_additional=True)
+    assert res.category == "test"
+    assert res.primary_test_id == "tests/test_a.py::test_primary"
+    assert res.stack_trace == ()
+    assert len(res.additional_diagnoses) == 1
+    diag = res.additional_diagnoses[0]
+    assert diag.exception_type == "TypeError"
+    assert diag.message == js_msg
+    assert diag.stack_trace == (
+        "at render (src/app.js:10:5)",
+        "at main (src/main.js:20:3)",
+    )
+    assert diag.fingerprint != res.fingerprint
+
+    # Reversed order (JS first, stronger pytest failure later) also retains it.
+    rev_log = (
+        f"{js_msg}\n"
+        "    at render (src/app.js:10:5)\n"
+        "    at main (src/main.js:20:3)\n"
+        "FAILED tests/test_a.py::test_primary - AssertionError: primary failed\n"
+    )
+    rev = classify_log(rev_log, "downloaded", include_additional=True)
+    assert rev.primary_test_id == "tests/test_a.py::test_primary"
+    assert len(rev.additional_diagnoses) == 1
+    assert rev.additional_diagnoses[0].fingerprint == diag.fingerprint
+
+    # Primary-only JS exception stays primary without duplicating diagnoses.
+    primary_only = classify_log(
+        f"{js_msg}\n    at render (src/app.js:10:5)\n",
+        "downloaded",
+        include_additional=True,
+    )
+    assert primary_only.exception_type == "TypeError"
+    assert primary_only.additional_diagnoses == ()
+
+    # Two consecutive JS exceptions keep their own trailing frames without leakage.
+    two_js = classify_log(
+        "TypeError: first failure\n"
+        "    at firstFn (src/first.js:1:1)\n"
+        "TypeError: second failure\n"
+        "    at secondFn (src/second.js:2:2)\n",
+        "downloaded",
+        include_additional=True,
+    )
+    assert two_js.stack_trace == ("at firstFn (src/first.js:1:1)",)
+    assert len(two_js.additional_diagnoses) == 1
+    assert two_js.additional_diagnoses[0].stack_trace == (
+        "at secondFn (src/second.js:2:2)",
+    )
+
+    # Bounds: 8 innermost JS frames, 512-char frame truncation, and _MAX_DIAGNOSES cap.
+    long_path = "a" * 600
+    many_frames = "\n".join(
+        [
+            "FAILED tests/test_a.py::test_primary - AssertionError: primary failed",
+            "TypeError: deep stack",
+            f"    at inner ({long_path}.js:1:1)",
+            *[f"    at frame{i} (src/f{i}.js:{i}:1)" for i in range(12)],
+        ]
+    )
+    bounded = classify_log(many_frames, "downloaded", include_additional=True)
+    (deep,) = bounded.additional_diagnoses
+    assert len(deep.stack_trace) == 8
+    assert deep.stack_trace[0].startswith("at inner (")
+    assert len(deep.stack_trace[0]) == 512
+
+    many_js = "\n".join(
+        [
+            "FAILED tests/test_a.py::test_primary - AssertionError: primary failed",
+            *[
+                f"TypeError: error {i}\n    at fn{i} (src/m{i}.js:{i}:1)"
+                for i in range(18)
+            ],
+        ]
+    )
+    capped = classify_log(many_js, "downloaded", include_additional=True)
+    assert capped.diagnoses_limited
+    assert len(capped.additional_diagnoses) == 15
+    assert capped.additional_diagnoses[0].stack_trace == ("at fn0 (src/m0.js:0:1)",)
+    assert capped.additional_diagnoses[1].stack_trace == ("at fn1 (src/m1.js:1:1)",)
