@@ -10,7 +10,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeGuard
 from urllib.parse import urlsplit
 
 import httpx
@@ -48,6 +48,10 @@ class GitHubError(Exception):
         self.partial = partial
         self.rate_limited = rate_limited
         self.downloaded_log_bytes = 0
+
+
+def is_int(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 @dataclass
@@ -408,7 +412,7 @@ class GitHubClient:
         for _ in range(3):
             payload, next_url = self._page(url)
             total = payload.get("total_count", 0)
-            if not isinstance(total, int):
+            if not is_int(total):
                 raise GitHubError("GitHub returned an invalid baseline run count.")
             if total > 30:
                 break
@@ -462,7 +466,7 @@ class GitHubClient:
 
     def baseline_attempts(self, repository: str, run: Run) -> list[Attempt]:
         latest = run.metadata.get("run_attempt")
-        if not isinstance(latest, int) or not 1 <= latest <= 3:
+        if not is_int(latest) or not 1 <= latest <= 3:
             raise GitHubError(
                 "Baseline run has missing attempt metadata or exceeds three attempts."
             )
@@ -505,7 +509,7 @@ class GitHubClient:
             yield from self._items(payload, key)
             if next_url is None:
                 total = payload.get("total_count", 0)
-                if not isinstance(total, int):
+                if not is_int(total):
                     raise GitHubError("GitHub returned an invalid evidence count.")
                 if total >= 1000:
                     notes.append(f"GitHub may have capped the {key} listing.")
@@ -569,7 +573,7 @@ class GitHubClient:
             item["number"]
             for item in job.metadata.get("steps") or []
             if item.get("conclusion") in FAILED
-            and isinstance(item.get("number"), int)
+            and is_int(item.get("number"))
             and item["number"] > 0
         ]
         job_limit = min(MAX_LOG_BYTES, remaining)
@@ -658,7 +662,7 @@ class GitHubClient:
             run = Run(metadata, [])
             evidence.runs.append(run)
             latest = metadata.get("run_attempt")
-            if not isinstance(latest, int) or isinstance(latest, bool) or latest < 1:
+            if not is_int(latest) or latest < 1:
                 raise GitHubError("GitHub returned unexpected evidence metadata.")
             if target.attempt is not None and target.attempt > latest:
                 raise GitHubError("The requested workflow attempt does not exist.")

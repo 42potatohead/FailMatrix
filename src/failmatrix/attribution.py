@@ -14,6 +14,7 @@ from failmatrix.github import (
     GitHubError,
     Job,
     Run,
+    is_int,
 )
 from failmatrix.grouping import FailureGroup, Grouping
 from failmatrix.security import REDACTED
@@ -79,7 +80,7 @@ def _completed_before(baseline: Job, pr: Job) -> bool:
 def _steps(job: Job) -> list[tuple[int, str, str]]:
     steps = job.metadata.get("steps") or []
     if any(
-        not isinstance(step.get("number"), int)
+        not is_int(step.get("number"))
         or not isinstance(step.get("name"), str)
         or not isinstance(step.get("conclusion"), str)
         for step in steps
@@ -377,7 +378,7 @@ def attribute_failures(
                 and run.metadata.get("head_sha") == head
                 and isinstance(merge, str)
                 and _SHA.fullmatch(merge)
-                and isinstance(pr.get("number"), int)
+                and is_int(pr.get("number"))
                 and _checkout_recorded(job, pr["number"], merge)
                 and verified_merge(merge, head)
             ):
