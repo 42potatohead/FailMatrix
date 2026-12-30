@@ -203,6 +203,59 @@ def test_classifies_supported_failure_categories(line, category):
     assert len(result.fingerprint) == 64
 
 
+CAPACITY = (
+    "Failed to launch runner: failed to create fleet: no capacity for the instance "
+    "types (InsufficientInstanceCapacity) (the full error is in the server logs)"
+)
+SPHINX = "sphinx.errors.SphinxParallelError: RuntimeError: Unexpected exception in `a`"
+
+
+@pytest.mark.parametrize(
+    ("line", "category"),
+    [
+        (CAPACITY, "resource"),
+        (f"##[error]{CAPACITY}", "resource"),
+        (SPHINX, "build"),
+        ("sphinx.errors.ExtensionError: Could not import extension demo", "build"),
+        ("urllib.error.HTTPError: HTTP Error 401: Unauthorized", "permission"),
+        ("urllib.error.HTTPError: HTTP Error 403: Forbidden", "permission"),
+        ("urllib.error.HTTPError: HTTP Error 429: Too Many Requests", "network"),
+        ("HTTPError: 429 Client Error: Too Many Requests for url: /demo", "network"),
+        ("npm error 429 Too Many Requests - GET https://registry.example", "network"),
+        ("curl: (22) The requested URL returned error: 429", "network"),
+        ("toomanyrequests: You have reached your pull rate limit.", "network"),
+        ("Error: API rate limit exceeded for user", "network"),
+        ("Error: You have exceeded a secondary rate limit.", "network"),
+        # GitHub sends 403 for a rate limit too.
+        ("gh: API rate limit exceeded for user ID 1. (HTTP 403)", "network"),
+        ("urllib.error.HTTPError: HTTP Error 403: rate limit exceeded", "network"),
+    ],
+)
+def test_classifies_runner_sphinx_and_http_failures(line, category):
+    result = classify_log(line, "downloaded")
+    assert result.category == category
+    assert len(result.fingerprint) == 64
+
+
+@pytest.mark.parametrize(
+    ("line", "category"),
+    [
+        ("AssertionError: expected HTTP Error 403, got 200", "test"),
+        ("AssertionError: expected HTTP 429, got 200", "test"),
+        ("FAILED tests/test_a.py::test_b - assert 'HTTP Error 429' in ''", "test"),
+        ("AssertionError: InsufficientInstanceCapacity was not raised", "test"),
+        ("urllib.error.HTTPError: HTTP Error 503: Backend unavailable", "unknown"),
+        ("sphinx.errors.SphinxParallelError: TimeoutError: timed out", "timeout"),
+        ("Got HTTP 429, retrying in 5 seconds", None),
+        ("Rate limit exceeded, will retry in 5 seconds", None),
+        ("Collected 429 requests", None),
+        ("loading extension sphinx.errors.demo", None),
+    ],
+)
+def test_similar_lines_keep_their_category(line, category):
+    assert classify_log(line, "downloaded").category == category
+
+
 def test_custom_container_wrapper_preserves_lint_failure():
     log = (
         "##[group]Run linter\n"
