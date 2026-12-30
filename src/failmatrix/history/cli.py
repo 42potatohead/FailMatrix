@@ -39,6 +39,11 @@ def report_error(error: HistoryError) -> None:
     raise typer.Exit(1)
 
 
+def _require_initialized(store: SQLiteStore) -> None:
+    if store.status() is None:
+        raise HistoryError("Run history init or ingest --save-history first.")
+
+
 @app.callback()
 def history(
     ctx: typer.Context,
@@ -66,8 +71,7 @@ def history(
     if start is not None and end is not None and start >= end:
         raise typer.BadParameter("--until must follow --since.")
     try:
-        if store.status() is None:
-            raise HistoryError("Run history init or ingest --save-history first.")
+        _require_initialized(store)
         rows = store.query(repo=repo, category=category, since=start, until=end)
     except HistoryError as error:
         report_error(error)
@@ -157,6 +161,7 @@ def prune(
         raise typer.BadParameter("--confirm conflicts with --dry-run.")
     cutoff = _date(before)
     try:
+        _require_initialized(ctx.obj)
         totals = ctx.obj.prune(cutoff, dry_run=not confirm)
     except HistoryError as error:
         report_error(error)
@@ -177,6 +182,7 @@ def forget(
     if not confirm:
         raise typer.BadParameter("Pass --confirm to delete repository history.")
     try:
+        _require_initialized(ctx.obj)
         count = (
             ctx.obj.forget_id(repo_id) if repo_id is not None else ctx.obj.forget(repo)
         )

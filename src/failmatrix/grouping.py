@@ -13,8 +13,11 @@ _SHA = re.compile(r"[0-9a-f]{40}", re.IGNORECASE)
 _SOURCE_DIAGNOSTIC = re.compile(r"^(?:[A-Za-z]:)?[\w./\\-]+\.\w+(?::\d+|\(\d+,\d+\))")
 _PYTHON_FILE = re.compile(r'^File "([^"]+)", line \d+')
 _JS_FILE = re.compile(r"([^\s(]+\.[\w]+):\d+:\d+\)?$")
-_SUMMARY_ONLY = re.compile(r"^(?:--- FAIL:|FAIL(?:ED)?:?|ERROR\s+\S+::|[●✕])(?:\s|$)")
-_BAZEL_TARGET = re.compile(r"//[^:\s]*:[^:\s]+ \([^)]+\)")
+_SUMMARY_ONLY = re.compile(
+    r"^(?:--- FAIL:|FAIL(?:ED)?:?"
+    r"|ERROR(?::|\s+(?:\[\d+(?:\.\d+)?s\]\s+)?\S+::\S+)|[●✕])(?:\s|$)"
+)
+_BAZEL_TARGET = re.compile(r"(?:@@?[^/@:\s]+)?//[^:\s]*:[^:\s]+ \(\s*[^)\s][^)]*\)")
 _UNITTEST_CASE = re.compile(r"\S+ \([\w.]+\)")
 JobKey = tuple[int, int, int]
 
@@ -100,7 +103,12 @@ def _supported(classification: Classification) -> bool:
         return False
     if any(
         REDACTED in value
-        for value in (message, *classification.test_ids, *classification.stack_trace)
+        for value in (
+            message,
+            classification.primary_test_id or "",
+            classification.exception_type or "",
+            *classification.stack_trace,
+        )
     ):
         return False
     if (
@@ -113,7 +121,7 @@ def _supported(classification: Classification) -> bool:
     if _SUMMARY_ONLY.match(message):
         # A Bazel FAIL line identifies both the target and its outcome.
         return message == f"FAIL: {test_id}" and bool(_BAZEL_TARGET.fullmatch(test_id))
-    pattern = _BAZEL_TARGET if test_id.startswith("//") else _UNITTEST_CASE
+    pattern = _BAZEL_TARGET if test_id.startswith(("//", "@")) else _UNITTEST_CASE
     if "::" in test_id or pattern.fullmatch(test_id):
         return True
     if _SOURCE_DIAGNOSTIC.match(message):

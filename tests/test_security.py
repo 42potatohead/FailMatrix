@@ -218,6 +218,77 @@ def test_metadata_limit_stops_streaming_and_omits_body(monkeypatch):
     assert "private-response" not in str(error.value)
 
 
+def test_clean_text_fast_path_matches_unicode_category_filtering():
+    import unicodedata
+
+    def reference(value: str) -> str:
+        from failmatrix.security import _ESCAPE
+
+        cleaned = _ESCAPE.sub("", value).replace("\r\n", "\n").replace("\r", "")
+        return "".join(
+            char
+            for char in cleaned
+            if char in "\n\t" or unicodedata.category(char) not in {"Cc", "Cf", "Cs"}
+        )
+
+    samples = [
+        "plain printable ASCII\nwith\ttabs and spaces\n",
+        "windows\r\ncrlf\rline\n",
+        "\x1b[31mred error\x1b[0m\x07\x00\x7f\n",
+        "café ✓ \u202ebidi\u200bzero\x9b31mhidden\n",
+    ]
+    for sample in samples:
+        assert clean_text(sample) == reference(sample)
+
+
+def test_redactor_skips_same_token_recheck_but_redacts_new_or_unredacted_text():
+    from dataclasses import asdict
+
+    from failmatrix.security import Redactor
+
+    pad = "INFO progress step running ok value=42 path=/work/src/a.py\n"
+    raw = pad * 20 + "Authorization: Bearer secret-bearer\n"
+    r1 = Redactor("tok-one")
+    r2 = Redactor("tok-one")
+    r_other = Redactor("tok-two")
+
+    first = r1.text(raw)
+    assert "secret-bearer" not in first
+    # Same-token redactor reuses the already-redacted string (including via asdict).
+    assert r2.text(first) is first
+    copied = asdict(github.Job(metadata={"id": 1}, log=first))
+    assert copied["log"] is first
+    assert r2.data(copied, reuse_lists=True)["log"] is first
+
+    # Plain, mutated, and different-token strings still go through redaction.
+    mutated = first + "api_key=leaked-value\n"
+    assert "leaked-value" not in r2.text(mutated)
+    with_second = r1.text(pad * 20 + "tok-two leaked\n")
+    assert "tok-two" not in r_other.text(with_second)
+
+
+def test_redactor_handles_long_keyword_free_line_with_label_elsewhere():
+    long_line = "a" * (512 * 1024)
+    raw = f"{long_line}\npassword=super-secret-value\n"
+    redacted = Redactor().text(raw)
+    assert redacted == f"{long_line}\npassword=[redacted]\n"
+
+
+@pytest.mark.parametrize(
+    ("raw", "secret"),
+    [
+        ("plain line\npa\u017f\u017fword=MYSECRET\n", "MYSECRET"),
+        ("to\u212aen=KELVINSECRET", "KELVINSECRET"),
+        ("Ba\u017fic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+        ("coo\u212aie: session=COOKIEVAL", "COOKIEVAL"),
+    ],
+)
+def test_redactor_handles_unicode_casefold_secret_labels(raw, secret):
+    redacted = Redactor().text(raw)
+    assert secret not in redacted
+    assert "[redacted]" in redacted
+
+
 def test_invalid_baseline_list_returns_safe_error():
     def handler(_):
         return httpx.Response(200, json={"workflow_runs": "private-payload"})

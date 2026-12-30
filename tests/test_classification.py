@@ -492,3 +492,215 @@ def test_bazel_summary_alone_is_not_failure_evidence():
     summary = "INFO: Build completed, 2 tests FAILED, 107 total actions"
     assert classify_log(summary, "downloaded").fingerprint is None
     assert classify_log("2 tests failed", "downloaded").category == "test"
+
+
+def test_classify_log_fast_path_preserves_failures_in_large_and_ansi_logs():
+    header = (
+        "2026-12-28T12:00:00Z ##[group]Run pytest\n"
+        "FAILED tests/test_mod.py::test_case_0 - AssertionError: expected 1 got 2\n"
+    )
+    pad = (
+        "INFO progress step running ok value=42 "
+        "path=/home/runner/work/repo/repo/src/a.py\n"
+    )
+    large = header + pad * 2000
+    result = classify_log(large, "downloaded")
+    assert result.category == "test"
+    assert result.primary_test_id == "tests/test_mod.py::test_case_0"
+    assert result.exception_type == "AssertionError"
+
+    # ANSI escape inside a keyword must still be classified after stripping ANSI.
+    ansi_split = "src/app.c:10:2: \x1b[31mer\x1b[0mror: undeclared identifier\n"
+    ansi_result = classify_log(ansi_split, "downloaded")
+    assert ansi_result.category == "build"
+
+    # Diagnostic lines with only a colon-line-col code (no "error" word) still classify.
+    ruff_line = "src/app.py:12:5: E501 Line too long\n"
+    assert classify_log(ruff_line, "downloaded").category == "lint"
+
+    # Error markers wrapping a pytest failure still extract the test ID.
+    marked = "##[error]FAILED tests/test_mod.py::test_case_1 - ValueError: boom\n"
+    marked_result = classify_log(marked, "downloaded")
+    assert marked_result.category == "test"
+    assert marked_result.primary_test_id == "tests/test_mod.py::test_case_1"
+
+    # Rules merged after the fast path was introduced remain reachable.
+    assert classify_log("API rate limit exceeded\n", "downloaded").category == "network"
+    capacity_log = "InsufficientInstanceCapacity in us-east-1\n"
+    assert classify_log(capacity_log, "downloaded").category == "resource"
+    assert (
+        classify_log("sphinx.errors.SphinxError: bad ref\n", "downloaded").category
+        == "build"
+    )
+
+
+def test_secondary_js_exception_captures_trailing_frames():
+    js_msg = "TypeError: Cannot read properties of undefined (reading 'id')"
+    js_log = (
+        "FAILED tests/test_a.py::test_primary - AssertionError: primary failed\n"
+        f"{js_msg}\n"
+        "    at render (src/app.js:10:5)\n"
+        "    at main (src/main.js:20:3)\n"
+    )
+    res = classify_log(js_log, "downloaded", include_additional=True)
+    assert res.category == "test"
+    assert res.primary_test_id == "tests/test_a.py::test_primary"
+    assert res.stack_trace == ()
+    assert len(res.additional_diagnoses) == 1
+    diag = res.additional_diagnoses[0]
+    assert diag.exception_type == "TypeError"
+    assert diag.message == js_msg
+    assert diag.stack_trace == (
+        "at render (src/app.js:10:5)",
+        "at main (src/main.js:20:3)",
+    )
+    assert diag.fingerprint != res.fingerprint
+
+
+def test_secondary_js_reversed_order_keeps_trailing_frames():
+    js_msg = "TypeError: Cannot read properties of undefined (reading 'id')"
+    fwd = classify_log(
+        "FAILED tests/test_a.py::test_primary - AssertionError: primary failed\n"
+        f"{js_msg}\n"
+        "    at render (src/app.js:10:5)\n"
+        "    at main (src/main.js:20:3)\n",
+        "downloaded",
+        include_additional=True,
+    )
+    rev = classify_log(
+        f"{js_msg}\n"
+        "    at render (src/app.js:10:5)\n"
+        "    at main (src/main.js:20:3)\n"
+        "FAILED tests/test_a.py::test_primary - AssertionError: primary failed\n",
+        "downloaded",
+        include_additional=True,
+    )
+    assert rev.primary_test_id == "tests/test_a.py::test_primary"
+    assert len(rev.additional_diagnoses) == 1
+    assert (
+        rev.additional_diagnoses[0].fingerprint
+        == fwd.additional_diagnoses[0].fingerprint
+    )
+
+
+def test_primary_only_js_exception_adds_no_duplicate_diagnosis():
+    js_msg = "TypeError: Cannot read properties of undefined (reading 'id')"
+    primary_only = classify_log(
+        f"{js_msg}\n    at render (src/app.js:10:5)\n",
+        "downloaded",
+        include_additional=True,
+    )
+    assert primary_only.exception_type == "TypeError"
+    assert primary_only.additional_diagnoses == ()
+
+
+def test_consecutive_js_exceptions_do_not_leak_frames():
+    two_js = classify_log(
+        "TypeError: first failure\n"
+        "    at firstFn (src/first.js:1:1)\n"
+        "TypeError: second failure\n"
+        "    at secondFn (src/second.js:2:2)\n",
+        "downloaded",
+        include_additional=True,
+    )
+    assert two_js.stack_trace == ("at firstFn (src/first.js:1:1)",)
+    assert len(two_js.additional_diagnoses) == 1
+    assert two_js.additional_diagnoses[0].stack_trace == (
+        "at secondFn (src/second.js:2:2)",
+    )
+
+
+def test_secondary_js_frames_are_bounded():
+    long_path = "a" * 600
+    many_frames = "\n".join(
+        [
+            "FAILED tests/test_a.py::test_primary - AssertionError: primary failed",
+            "TypeError: deep stack",
+            f"    at inner ({long_path}.js:1:1)",
+            *[f"    at frame{i} (src/f{i}.js:{i}:1)" for i in range(12)],
+        ]
+    )
+    bounded = classify_log(many_frames, "downloaded", include_additional=True)
+    (deep,) = bounded.additional_diagnoses
+    assert len(deep.stack_trace) == 8
+    assert deep.stack_trace[0].startswith("at inner (")
+    assert len(deep.stack_trace[0]) == 512
+
+
+def test_secondary_js_diagnoses_respect_cap():
+    many_js = "\n".join(
+        [
+            "FAILED tests/test_a.py::test_primary - AssertionError: primary failed",
+            *[
+                f"TypeError: error {i}\n    at fn{i} (src/m{i}.js:{i}:1)"
+                for i in range(18)
+            ],
+        ]
+    )
+    capped = classify_log(many_js, "downloaded", include_additional=True)
+    assert capped.diagnoses_limited
+    assert len(capped.additional_diagnoses) == 15
+    assert capped.additional_diagnoses[0].stack_trace == ("at fn0 (src/m0.js:0:1)",)
+    assert capped.additional_diagnoses[1].stack_trace == ("at fn1 (src/m1.js:1:1)",)
+
+
+def test_pytest_sections_keep_their_own_frames():
+    log = (
+        "____ test_one ____\n"
+        "tests/test_a.py:10: in test_one\n"
+        "E   AssertionError: first\n"
+        "____ test_two ____\n"
+        "tests/test_b.py:20: in test_two\n"
+        "E   AssertionError: second\n"
+    )
+    res = classify_log(log, "downloaded", include_additional=True)
+    assert res.stack_trace == ('File "tests/test_a.py", line 10, in test_one',)
+    assert len(res.additional_diagnoses) == 1
+    assert res.additional_diagnoses[0].stack_trace == (
+        'File "tests/test_b.py", line 20, in test_two',
+    )
+
+
+def test_warnings_do_not_break_or_leak_js_frames():
+    log = (
+        "TypeError: first failure\n"
+        "::warning::deprecated runtime\n"
+        "    at firstFn (src/first.js:1:1)\n"
+        "::warning::another warning\n"
+        "TypeError: second failure\n"
+        "    at secondFn (src/second.js:2:2)\n"
+    )
+    res = classify_log(log, "downloaded", include_additional=True)
+    assert res.stack_trace == ("at firstFn (src/first.js:1:1)",)
+    assert len(res.additional_diagnoses) == 1
+    assert res.additional_diagnoses[0].stack_trace == (
+        "at secondFn (src/second.js:2:2)",
+    )
+
+
+def test_echoed_exception_before_python_traceback_keeps_its_frames():
+    same_log = (
+        "ValueError: boom\n"
+        "Traceback (most recent call last):\n"
+        '  File "src/app.py", line 10, in run\n'
+        "ValueError: boom\n"
+    )
+    same = classify_log(same_log, "downloaded", include_additional=True)
+    assert same.message == "ValueError: boom"
+    assert same.stack_trace == (
+        "Traceback (most recent call last):",
+        'File "src/app.py", line 10, in run',
+    )
+    assert same.additional_diagnoses == ()
+
+    diff_log = (
+        "TypeError: unrelated\n"
+        "Traceback (most recent call last):\n"
+        '  File "src/app.py", line 10, in run\n'
+        "ValueError: boom\n"
+    )
+    diff = classify_log(diff_log, "downloaded", include_additional=True)
+    assert diff.message == "TypeError: unrelated"
+    assert diff.stack_trace == ()
+    assert len(diff.additional_diagnoses) == 1
+    assert diff.additional_diagnoses[0].message == "ValueError: boom"

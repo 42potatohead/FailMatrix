@@ -55,6 +55,8 @@ def build_report(
     classifications: dict[JobKey, Classification],
     attribution: Attribution,
     redactor: Redactor,
+    *,
+    include_logs: bool = True,
 ) -> Report:
     payload = asdict(evidence)
     payload["grouping"] = asdict(grouping)
@@ -94,6 +96,8 @@ def build_report(
                     }
                 )
             for job in attempt["jobs"]:
+                if not include_logs:
+                    job.pop("log", None)
                 key = (run["metadata"]["id"], attempt["number"], job["metadata"]["id"])
                 result = classifications.get(key)
                 if result is not None:
