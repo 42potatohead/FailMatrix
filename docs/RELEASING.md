@@ -23,6 +23,6 @@ release approval, dispatch `publish-pypi.yml` at the matching tag. Verify the
 new version from PyPI in a fresh environment.
 
 The OpenSSF Scorecard workflow reports advisory results in its Actions job
-summary on main updates, weekly, or on manual dispatch. CodeRabbit, Copilot
-and the advisory Gemini review are optional. Maintainers merge through PRs
+summary on main updates, weekly, or on manual dispatch. CodeRabbit and Copilot
+reviews are optional. Maintainers merge through PRs
 after the required CI, dependency review and CodeQL checks pass.
