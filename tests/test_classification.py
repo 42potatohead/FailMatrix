@@ -5,6 +5,10 @@ import pytest
 from failmatrix.classification import classify_log
 
 FIXTURES = Path(__file__).parent / "fixtures"
+CONTAINER_ERROR = (
+    "Executing the custom container implementation failed. "
+    "Please contact your self hosted runner administrator."
+)
 
 
 @pytest.mark.parametrize(
@@ -173,6 +177,33 @@ def test_classifies_supported_failure_categories(line, category):
     assert len(result.fingerprint) == 64
 
 
+def test_custom_container_wrapper_preserves_lint_failure():
+    log = (
+        "##[group]Run linter\n"
+        "##[endgroup]\n"
+        "Lint failed!\n"
+        "##[error][OSDC] Step script exited with code 1.\n"
+        "##[error]Process completed with exit code 1.\n"
+        f"##[error]{CONTAINER_ERROR}\n"
+    )
+    result = classify_log(log, "downloaded", "Run linter")
+    assert result.category == "lint"
+    assert result.message == "Lint failed!"
+    assert result.failed_step == "Run linter"
+    assert result.fingerprint == classify_log("Lint failed!", "downloaded").fingerprint
+
+
+def test_custom_container_error_is_a_fallback():
+    wrapper = f"##[error]{CONTAINER_ERROR}"
+    result = classify_log(wrapper, "downloaded")
+    assert result.category == "unknown"
+    assert result.message == CONTAINER_ERROR
+
+    detail = "##[error]Workspace mount failed"
+    for log in (f"{wrapper}\n{detail}", f"{detail}\n{wrapper}"):
+        assert classify_log(log, "downloaded").message == "Workspace mount failed"
+
+
 def test_ignores_warning_retry_and_exit_wrappers():
     log = "\n".join(
         (
@@ -181,6 +212,7 @@ def test_ignores_warning_retry_and_exit_wrappers():
             "main.c:4:2: warning: unknown option",
             "Retrying connection refused",
             "src.js:20 warning use let no-var",
+            "##[error][OSDC] Step script exited with code 1.",
             "##[error]Process completed with exit code 1.",
             "Error: command failed with exit code 1",
         )

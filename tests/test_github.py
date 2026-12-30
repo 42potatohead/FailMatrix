@@ -270,6 +270,106 @@ def test_rejects_untrusted_metadata_redirects(location):
     assert location not in str(error.value)
 
 
+@pytest.mark.parametrize(
+    ("failure", "step_bytes"),
+    [
+        ("empty", 0),
+        ("unsupported_encoding", 0),
+        ("unsupported_content", 3),
+        ("timed_out", 3),
+        ("interrupted", 3),
+        ("truncated", 10),
+        ("expired", 0),
+    ],
+)
+def test_preflight_retries_job_with_remaining_bytes(monkeypatch, failure, step_bytes):
+    monkeypatch.setattr(github, "MAX_LOG_BYTES", 10)
+    now = 0.0
+    monkeypatch.setattr(github.time, "monotonic", lambda: now)
+    paths = []
+    job_path = f"{ROOT}/actions/jobs/20"
+    body = b"x\nmore job output"
+
+    class StepStream(httpx.SyncByteStream):
+        def __iter__(self):
+            nonlocal now
+            if failure == "timed_out":
+                now += 31
+                yield b"xx\n"
+            elif failure == "interrupted":
+                yield b"xx\n"
+                raise httpx.ReadError("interrupted")
+            elif failure == "unsupported_content":
+                yield b"x\0x"
+            elif failure == "truncated":
+                yield b"x" * 11
+
+    def handler(request):
+        paths.append(request.url.path)
+        if request.url.path == f"{job_path}/logs":
+            return httpx.Response(200, content=body)
+        assert request.url.path == f"{job_path}/steps/2/logs"
+        if failure == "expired":
+            return httpx.Response(410)
+        if failure == "unsupported_encoding":
+            return httpx.Response(200, headers={"Content-Encoding": "gzip"})
+        return httpx.Response(200, stream=StepStream())
+
+    item = github.Job({**job(), "steps": [{"number": 2, "conclusion": "failure"}]})
+    notes = []
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        raw, status, downloaded = GitHubClient(client)._job_log(ROOT, item, 12, notes)
+    assert paths == [f"{job_path}/logs", f"{job_path}/steps/2/logs", f"{job_path}/logs"]
+    assert item.log_scope == "job"
+    assert status == "truncated"
+    assert raw == body[: min(10, 12 - step_bytes)]
+    assert downloaded == step_bytes + len(raw)
+    if failure in {"timed_out", "interrupted"}:
+        assert failure.replace("_", " ") in notes[0]
+
+
+@pytest.mark.parametrize(
+    ("step_body", "first_status", "scope", "next_status"),
+    [
+        (b"bad\0", "unavailable", "job", "truncated"),
+        (b"1234567", "budget_exhausted", "job", "budget_exhausted"),
+        (b"ok\nmore", "truncated", "failed_step", "budget_exhausted"),
+    ],
+)
+def test_preflight_preserves_total_budget_for_subsequent_jobs(
+    monkeypatch, step_body, first_status, scope, next_status
+):
+    monkeypatch.setattr(github, "MAX_TOTAL_LOG_BYTES", 6)
+    job_requests = 0
+
+    def handler(request):
+        nonlocal job_requests
+        path = request.url.path
+        if path.endswith("/runs/10"):
+            return response(run())
+        if path.endswith("/jobs"):
+            step = {"number": 2, "conclusion": "failure"}
+            return response({"jobs": [{**job(), "steps": [step]}, job(21)]})
+        if path.endswith("/jobs/20/logs"):
+            job_requests += 1
+            if job_requests == 1:
+                return httpx.Response(200, content=b"oversized")
+            return httpx.Response(410)
+        if path.endswith("/steps/2/logs"):
+            return httpx.Response(200, content=step_body)
+        assert path.endswith("/jobs/21/logs")
+        return httpx.Response(200, content=b"a\nb\n")
+
+    first, second = collect(handler).runs[0].attempts[0].jobs
+    assert (first.log_status, first.log_scope) == (first_status, scope)
+    assert second.log_status == next_status
+    if first_status == "unavailable":
+        assert job_requests == 2
+        assert second.log == "a\n"
+    else:
+        assert job_requests == 1
+
+
 def test_chunked_overflow_tries_failed_step_fallback_with_credential_isolation(
     monkeypatch,
 ):

@@ -41,6 +41,10 @@ _NOISE = re.compile(
     r"\[OSDC\] Step script exited with code\b)",
     re.IGNORECASE,
 )
+_CONTAINER_WRAPPER = (
+    "Executing the custom container implementation failed. "
+    "Please contact your self hosted runner administrator."
+)
 _DIAGNOSTIC_WARNING = re.compile(r"^\S+:\d+(?::\d+)?:\s*warning\b", re.I)
 _RULES = tuple(
     (category, re.compile(pattern, re.IGNORECASE))
@@ -100,7 +104,7 @@ _RULES = tuple(
         (
             "lint",
             r"\b(?:ruff|flake8|eslint|pylint)\b.*(?:error|found|failed)"
-            r"|^Found \d+ errors?\.$|would reformat|would be reformatted"
+            r"|^Lint failed!$|^Found \d+ errors?\.$|would reformat|would be reformatted"
             r"|^[\w./\\-]+:\d+:\d+:\s+[A-Z]{1,4}\d{2,4}\s+\S"
             r"|^\S.*:\d+(?::\d+)?\s+error\s+.+\s+(?:@[\w-]+/)?[\w-]+/[\w-]+$",
         ),
@@ -334,6 +338,9 @@ def classify_log(
             continue
 
         strength = 1 if category == "unknown" else 3
+        if message == _CONTAINER_WRAPPER:
+            # Keep the runner's generic error only when the step has no better detail.
+            strength = 0
         if summary:
             strength = (
                 4 if summary[2] and (not exception or exception["message"]) else 2
