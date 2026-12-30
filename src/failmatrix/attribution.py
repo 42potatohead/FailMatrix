@@ -5,7 +5,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import cache
 
-from failmatrix.classification import classify_log
 from failmatrix.github import (
     MAX_LOG_BYTES,
     Attempt,
@@ -16,7 +15,7 @@ from failmatrix.github import (
     Run,
     is_int,
 )
-from failmatrix.grouping import FailureGroup, Grouping
+from failmatrix.grouping import FailureGroup, Grouping, classify_job
 from failmatrix.security import REDACTED
 from failmatrix.workflows import local_workflow_calls
 
@@ -237,6 +236,7 @@ def attribute_failures(
         discovery_error = str(error)
     runs = {run.metadata["id"]: run for run in evidence.runs}
     remaining = BASELINE_LOG_BYTES
+    fingerprints: dict[int, tuple[str | None, str | None, str | None]] = {}
 
     @cache
     def workflow_configuration(
@@ -300,22 +300,31 @@ def attribute_failures(
         except GitHubError as error:
             return [], str(error)
 
-    @cache
-    def fingerprint(job_id: int) -> tuple[str | None, str | None, str | None]:
+    def fingerprint(job: Job) -> tuple[str | None, str | None, str | None]:
+        job_id = job.metadata["id"]
+        if job_id not in fingerprints:
+            fingerprints[job_id] = read_fingerprint(job)
+        return fingerprints[job_id]
+
+    def read_fingerprint(job: Job) -> tuple[str | None, str | None, str | None]:
         # The third value is a retrieval failure only. Whether a retrieved
         # fingerprint matches is decided by the caller, which owns the
         # comparison reason (#58).
         nonlocal remaining
         if remaining <= 0:
             return None, None, "Baseline log byte budget exhausted."
+        notes: list[str] = []
         try:
-            raw, status = api.baseline_log(
-                repository, job_id, min(remaining, MAX_LOG_BYTES)
+            raw, status, downloaded = api.baseline_log(
+                repository, job, remaining, notes
             )
         except GitHubError as error:
-            return None, None, str(error)
-        remaining -= len(raw)
-        result = classify_log(api.log_text(raw, status), status)
+            remaining -= error.downloaded_log_bytes
+            return None, None, " ".join([str(error), *notes])
+        remaining -= downloaded
+        result = classify_job(
+            replace(job, log=api.log_text(raw, status), log_status=status)
+        )
         if (
             result.evidence_status != "downloaded"
             or result.category in {None, "unknown"}
@@ -328,11 +337,10 @@ def attribute_failures(
                 )
             )
         ):
-            return (
-                None,
-                None,
-                f"Baseline log evidence is insufficient ({result.evidence_status}).",
+            reason = (
+                f"Baseline log evidence is insufficient ({result.evidence_status})."
             )
+            return None, None, " ".join([reason, *notes])
         excerpt = result.message[:600] if result.message else None
         return result.fingerprint, excerpt, None
 
@@ -528,7 +536,7 @@ def attribute_failures(
                         passed = True
                         continue
                     if other.metadata.get("conclusion") in {"failure", "timed_out"}:
-                        seen, excerpt, error = fingerprint(other.metadata["id"])
+                        seen, excerpt, error = fingerprint(other)
                         if seen is not None and seen == group.fingerprint:
                             matches = True
                             relation = "matching_baseline_failure"
