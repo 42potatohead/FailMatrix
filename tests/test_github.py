@@ -806,3 +806,17 @@ def test_missing_gh_allows_anonymous_reads(monkeypatch):
 
     monkeypatch.setattr(github.subprocess, "run", missing)
     assert github.github_token() is None
+
+
+@pytest.mark.parametrize("method", ["baseline_runs", "baseline_attempts"])
+def test_baseline_rejects_boolean_metadata(method):
+    def handler(request):
+        return response({"total_count": True, "workflow_runs": []})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        client = GitHubClient(http)
+        with pytest.raises(GitHubError, match="invalid|missing attempt"):
+            if method == "baseline_runs":
+                client.baseline_runs("org/repo", "main", "b" * 40)
+            else:
+                client.baseline_attempts("org/repo", github.Run(run(attempts=True), []))

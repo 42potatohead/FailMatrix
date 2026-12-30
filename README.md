@@ -117,6 +117,12 @@ Attribution: suspected PR regression
 
 ## How to read the results
 
+On `main`, reports can show additional diagnoses from the same job when
+distinct tests, source diagnostics, or exception traces support them. JSON
+retains the primary classification and adds `additional_diagnoses` and
+`diagnoses_limited`. Grouping and PR attribution still use the primary
+diagnosis. Evidence limits can leave additional failures undiscovered.
+
 **Grouping uses exact fingerprints.** A fingerprint combines normalized
 diagnostic evidence such as the category, test identifier, error message, and
 source location. Complete, supported evidence can group across jobs, platforms,
@@ -136,8 +142,9 @@ support a baseline verdict. FailMatrix reports four possible verdicts:
   baseline and the collected evidence contains no conflicting candidate.
 - **Observed pre-existing failure:** A comparable baseline reproduced the same
   normalized failure.
-- **Possible flaky behavior:** A comparable later PR attempt passed, or one
-  baseline run both passed and reproduced the same failure across attempts.
+- **Possible flaky behavior:** A comparable later attempt passed after a test
+  failure in the same PR run, or after a matching test failure in the same
+  baseline run. Timeouts and infrastructure failures alone do not qualify.
 - **Inconclusive:** The available evidence supports no stronger verdict.
 
 A verdict describes the collected evidence. It cannot establish what caused a

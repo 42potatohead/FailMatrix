@@ -64,8 +64,3 @@ credentials. CodeQL scans Python source without a build step and requests
 security event upload permission. Only the separate manual tag
 publishing job uses the PyPI environment and OIDC. Configure its environment
 protections as described in the [release procedure](docs/RELEASING.md).
-
-Advisory Gemini reviews run automatically on public PRs targeting `main` and
-can also be dispatched manually by maintainers from Actions.
-Setup, data sharing and usage limits are documented in the
-[Gemini review guide](docs/GEMINI_REVIEW.md).

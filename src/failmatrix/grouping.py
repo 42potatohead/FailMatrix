@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 from failmatrix.classification import Classification, classify_log, failure_frame
-from failmatrix.github import FAILED, Evidence, Job
+from failmatrix.github import FAILED, Evidence, Job, is_int
 from failmatrix.security import REDACTED
 
 _SHA = re.compile(r"[0-9a-f]{40}", re.IGNORECASE)
@@ -90,6 +90,7 @@ def _classify_job(job: Job) -> Classification:
         job.log_status,
         step,
         failed_step_only=job.log_scope == "failed_step",
+        include_additional=True,
     )
 
 
@@ -142,7 +143,7 @@ def group_failures(evidence: Evidence) -> tuple[Grouping, dict[JobKey, Classific
     pr_number = pr.get("number")
     revision = (
         Revision(evidence.target.repository.casefold(), pr_number, head)
-        if head and isinstance(pr_number, int) and pr_number > 0
+        if head and is_int(pr_number) and pr_number > 0
         else None
     )
     merge = _sha(pr.get("merge_commit_sha"))

@@ -270,6 +270,13 @@ def test_cross_platform_diagnostic_paths_group_and_keep_display_text():
     assert separate.occurrences[0].evidence_excerpt == other_file_log
 
 
+def test_boolean_pr_number_gives_no_revision():
+    data = evidence(workflow(100, [failed_job(1)]))
+    data.pull_request["number"] = True
+    report, _ = group_failures(data)
+    assert report.revision is None
+
+
 def test_bazel_failures_group_by_target_and_outcome_without_action_counts():
     target = "//tests/math:sum_test (Aborted)"
     summary = "INFO: Build completed, 1 test FAILED, 24240 total actions"

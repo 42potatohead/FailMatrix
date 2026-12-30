@@ -2,7 +2,7 @@ import httpx
 import pytest
 from report_fixture import workflow_payload
 
-from failmatrix.attribution import _fetches_refspec, attribute_failures
+from failmatrix.attribution import _fetches_refspec, _steps, attribute_failures
 from failmatrix.github import (
     Attempt,
     Evidence,
@@ -390,6 +390,66 @@ def test_passing_pr_rerun_is_separate_evidence_even_without_base_access():
     assert verdict.verdict == "possible flaky behavior"
     assert verdict.pr_reruns[0].relation == "passing_pr_rerun"
     assert verdict.pr_reruns[0].attempt == 2
+    assert verdict.pr_reruns[0].url.endswith("/runs/10/job/101")
+    assert verdict.pr_reruns[0].pr_job_id == 100
+
+
+@pytest.mark.parametrize(
+    "outcome", ["cancelled", "action_required", "timed_out", "startup_failure"]
+)
+def test_non_test_execution_outcome_cannot_support_flaky_verdict(outcome):
+    evidence = pr_evidence(rerun=True)
+    evidence.runs[0].attempts[0].jobs[0].metadata["conclusion"] = outcome
+    verdict, _ = exercise(evidence=evidence, unavailable=True)
+    assert verdict.verdict == "inconclusive"
+    assert not verdict.pr_reruns
+
+
+def test_infrastructure_failure_followed_by_pass_does_not_imply_flaky_test():
+    evidence = pr_evidence(rerun=True)
+    evidence.runs[0].attempts[0].jobs[
+        0
+    ].log = (
+        "FAILED tests/test_cart.py::test_checkout - ConnectionError: connection reset"
+    )
+    verdict, _ = exercise(evidence=evidence, unavailable=True)
+    assert verdict.verdict == "inconclusive"
+    assert not verdict.pr_reruns
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"head_sha": MERGE},
+        {
+            "pull_requests": [
+                {"number": 5, "head": {"sha": HEAD}, "base": {"sha": HEAD}}
+            ]
+        },
+        {"path": ".github/workflows/changed.yml"},
+        {"referenced_workflows": [{"path": PATH, "sha": MERGE}]},
+    ],
+)
+def test_unverified_rerun_revision_or_workflow_does_not_support_flaky_verdict(change):
+    evidence = pr_evidence(rerun=True)
+    later = evidence.runs[0].attempts[1]
+    later.metadata = {**later.metadata, **change}
+    verdict, _ = exercise(evidence=evidence, unavailable=True)
+    assert verdict.verdict == "inconclusive"
+    assert not verdict.pr_reruns
+
+
+def test_baseline_pass_before_matching_failure_does_not_support_flaky_verdict():
+    verdict, _ = exercise(
+        previous=[metadata(200, "success")],
+        jobs=[metadata(201, "failure")],
+        logs={201: LOG},
+    )
+    assert verdict.verdict == "observed pre-existing failure"
+    assert [(ref.attempt, ref.relation) for ref in verdict.baselines] == [
+        (1, "passing_baseline"),
+        (2, "matching_baseline_failure"),
+    ]
 
 
 def test_a_pass_does_not_override_a_missing_baseline_log_on_another_attempt():
@@ -472,3 +532,8 @@ def test_baseline_reader_never_exceeds_request_budget():
         with pytest.raises(GitHubError, match="request budget"):
             client.baseline_runs("org/repo", "main", BASE)
     assert count == 1
+
+
+def test_boolean_step_number_is_rejected():
+    step = {"number": True, "name": "Test", "conclusion": "failure"}
+    assert not _steps(Job({"steps": [step]}))
