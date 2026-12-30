@@ -590,16 +590,22 @@ class GitHubClient:
                     f"{path}/steps/{failed_steps[0]}/logs", step_limit, step=True
                 )
             except GitHubError as error:
-                if status == "use_failed_step":
-                    if error.status not in {400, 403, 404, 410}:
-                        raise
-                    raw, status = self._log(f"{path}/logs", job_limit)
-                    return raw, status, len(raw)
-                if error.partial:
+                if status == "use_failed_step" and (
+                    self._limits.rate_limit_message is not None
+                    or not (error.partial or error.status in {400, 403, 404, 410, 422})
+                ):
+                    raise
+                if error.partial or (
+                    status == "use_failed_step" and error.status == 422
+                ):
                     notes.append(
                         f"Job {job.metadata['id']} failed-step log: "
                         f"{self._redactor.text(str(error))}"
                     )
+                if status == "use_failed_step":
+                    # Preflight skipped the job body; retry within the original cap.
+                    raw, status = self._log(f"{path}/logs", job_limit)
+                    return raw, status, len(raw)
                 return raw, status, downloaded
             downloaded += len(step_raw)
             usable = (step_status == "downloaded" and bool(step_raw)) or (
