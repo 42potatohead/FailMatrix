@@ -47,6 +47,7 @@ class GitHubError(Exception):
         self.status = status
         self.partial = partial
         self.rate_limited = rate_limited
+        self.downloaded_log_bytes = 0
 
 
 @dataclass
@@ -576,20 +577,7 @@ class GitHubClient:
             f"{path}/logs", job_limit, prefer_step=len(failed_steps) == 1
         )
         downloaded = len(raw)
-        if status == "use_failed_step":
-            try:
-                raw, status = self._log(
-                    f"{path}/steps/{failed_steps[0]}/logs", job_limit, step=True
-                )
-            except GitHubError as error:
-                if error.status not in {400, 403, 404, 410}:
-                    raise
-            else:
-                job.log_scope = "failed_step"
-                return raw, status, len(raw)
-            raw, status = self._log(f"{path}/logs", job_limit)
-            return raw, status, len(raw)
-        if status == "truncated" and len(failed_steps) == 1:
+        if status in {"use_failed_step", "truncated"} and len(failed_steps) == 1:
             step_limit = min(MAX_LOG_BYTES, remaining - downloaded)
             if step_limit <= 0:
                 return raw, status, downloaded
@@ -598,6 +586,11 @@ class GitHubClient:
                     f"{path}/steps/{failed_steps[0]}/logs", step_limit, step=True
                 )
             except GitHubError as error:
+                if status == "use_failed_step":
+                    if error.status not in {400, 403, 404, 410}:
+                        raise
+                    raw, status = self._log(f"{path}/logs", job_limit)
+                    return raw, status, len(raw)
                 if error.partial:
                     notes.append(
                         f"Job {job.metadata['id']} failed-step log: "
@@ -617,6 +610,14 @@ class GitHubClient:
                     f"GitHub failed-step log download was "
                     f"{step_status.replace('_', ' ')}."
                 )
+            if status == "use_failed_step":
+                # Preflight skipped the job body, so there is no prefix to keep.
+                try:
+                    raw, status = self._log(f"{path}/logs", remaining - downloaded)
+                except GitHubError as error:
+                    error.downloaded_log_bytes = downloaded
+                    raise
+                downloaded += len(raw)
         return raw, status, downloaded
 
     def collect(self, target: Target) -> Evidence:
@@ -715,6 +716,7 @@ class GitHubClient:
                             410,
                         }:
                             raise
+                        remaining -= error.downloaded_log_bytes
                         job.log_status = "unavailable"
                         evidence.notes.append(f"Job {item['id']}: {error}")
                         continue
