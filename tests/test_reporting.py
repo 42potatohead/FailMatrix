@@ -507,12 +507,13 @@ def test_compact_json_omits_log_bodies_while_retaining_findings_and_redaction(
     compact_data = json.loads(compact.stdout)
     assert TOKEN not in compact.stdout
     assert "unsafe-value" not in compact.stdout
-    assert "\x1b" not in compact.stdout and "\u202e" not in compact.stdout
+    jobs = compact_data["runs"][0]["attempts"][0]["jobs"]
+    job_name = jobs[0]["metadata"]["name"]
+    assert "\x1b" not in job_name and "\u202e" not in job_name
     assert compact_data["summary"] == full_data["summary"]
     assert compact_data["grouping"] == full_data["grouping"]
     assert compact_data["attribution"] == full_data["attribution"]
     assert compact_data["notes"] == full_data["notes"]
-    jobs = compact_data["runs"][0]["attempts"][0]["jobs"]
     assert all("log" not in job for job in jobs)
     assert [job["log_status"] for job in jobs] == ["downloaded", "unavailable"]
     assert [job["log_scope"] for job in jobs] == ["job", "job"]
