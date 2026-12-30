@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from urllib.parse import parse_qs
 
 import httpx
@@ -822,6 +823,37 @@ def test_baseline_rejects_boolean_metadata(method):
                 client.baseline_attempts("org/repo", github.Run(run(attempts=True), []))
 
 
+@contextmanager
+def mock_client(handler):
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        yield GitHubClient(http)
+
+
+def single_failed_step_handler(log_response, step_response):
+    def handler(request):
+        if request.url.path.endswith("/runs/10"):
+            return response(run())
+        if request.url.path.endswith("/attempts/1/jobs"):
+            return response(
+                {
+                    "jobs": [
+                        {
+                            **job(),
+                            "steps": [
+                                {"number": 2, "name": "Tests", "conclusion": "failure"}
+                            ],
+                        }
+                    ]
+                }
+            )
+        if request.url.path.endswith("/jobs/20/logs"):
+            return log_response(request)
+        assert request.url.path.endswith("/jobs/20/steps/2/logs")
+        return step_response(request)
+
+    return handler
+
+
 def test_parse_target_rejects_malformed_ipv6_url():
     with pytest.raises(GitHubError, match="Expected an HTTPS github.com"):
         parse_target("https://[::1")
@@ -855,13 +887,12 @@ def test_response_wraps_http_error_and_stops_redirect_loops():
         "https://api.github.com/with space",
     ],
 )
-def test_rejects_invalid_redirect_and_pagination_urls(location):
-    def handler(request):
-        return httpx.Response(302, headers={"Location": location})
-
+def test_rejects_invalid_redirect_urls(location):
     with pytest.raises(GitHubError, match="invalid redirect or pagination URL"):
-        collect(handler)
+        collect(lambda _: httpx.Response(302, headers={"Location": location}))
 
+
+def test_rejects_invalid_pagination_link():
     def bad_link(request):
         if request.url.path.endswith("/runs/10"):
             return response(run())
@@ -871,7 +902,7 @@ def test_rejects_invalid_redirect_and_pagination_urls(location):
         collect(bad_link)
 
 
-def test_metadata_page_enforces_timeout_size_and_json_shape(monkeypatch):
+def test_metadata_page_handles_timeout_and_stream_interruption(monkeypatch):
     now = 0.0
     monkeypatch.setattr(github.time, "monotonic", lambda: now)
 
@@ -886,13 +917,6 @@ def test_metadata_page_enforces_timeout_size_and_json_shape(monkeypatch):
     assert timed_out.value.partial is True
 
     now = 0.0
-    monkeypatch.setattr(github, "MAX_METADATA_BYTES", 8)
-    with pytest.raises(GitHubError, match="exceeded the response size limit"):
-        collect(lambda _: httpx.Response(200, content=b'{"id": 100000}'))
-
-    monkeypatch.setattr(github, "MAX_METADATA_BYTES", 1024)
-    with pytest.raises(GitHubError, match="unsupported metadata encoding"):
-        collect(lambda _: httpx.Response(200, headers={"Content-Encoding": "gzip"}))
 
     class BrokenMetadata(httpx.SyncByteStream):
         def __iter__(self):
@@ -903,20 +927,29 @@ def test_metadata_page_enforces_timeout_size_and_json_shape(monkeypatch):
         collect(lambda _: httpx.Response(200, stream=BrokenMetadata()))
     assert interrupted.value.partial is True
 
-    for body in (b"[]", b"{not-json"):
-        with pytest.raises(GitHubError, match="invalid metadata"):
-            collect(lambda _, data=body: httpx.Response(200, content=data))
+
+@pytest.mark.parametrize(
+    ("headers", "content", "limit", "match"),
+    [
+        ({}, b'{"id": 100000}', 8, "exceeded the response size limit"),
+        ({"Content-Encoding": "gzip"}, b"", 1024, "unsupported metadata encoding"),
+        ({}, b"[]", 1024, "invalid metadata"),
+        ({}, b"{not-json", 1024, "invalid metadata"),
+    ],
+)
+def test_metadata_page_rejects_oversized_encoded_or_invalid_json(
+    monkeypatch, headers, content, limit, match
+):
+    monkeypatch.setattr(github, "MAX_METADATA_BYTES", limit)
+    with pytest.raises(GitHubError, match=match):
+        collect(lambda _: httpx.Response(200, headers=headers, content=content))
 
 
 def test_baseline_runs_rejects_over_thirty_runs_and_over_three_pages():
     sha = "a" * 40
-    with httpx.Client(
-        transport=httpx.MockTransport(
-            lambda _: response({"total_count": 31, "workflow_runs": []})
-        )
-    ) as http:
+    with mock_client(lambda _: response({"total_count": 31, "workflow_runs": []})) as c:
         with pytest.raises(GitHubError, match="exceeded thirty runs"):
-            GitHubClient(http).baseline_runs("org/repo", "main", sha)
+            c.baseline_runs("org/repo", "main", sha)
 
     pages = 0
 
@@ -928,71 +961,75 @@ def test_baseline_runs_rejects_over_thirty_runs_and_over_three_pages():
             headers={"Link": f'<?page={pages + 1}>; rel="next"'},
         )
 
-    with httpx.Client(transport=httpx.MockTransport(four_pages)) as http:
+    with mock_client(four_pages) as client:
         with pytest.raises(GitHubError, match="exceeded thirty runs"):
-            GitHubClient(http).baseline_runs("org/repo", "main", sha)
+            client.baseline_runs("org/repo", "main", sha)
     assert pages == 3
 
 
-def test_workflow_file_rejects_invalid_inputs_payloads_size_and_digest(monkeypatch):
-    sha = "a" * 40
-    with httpx.Client(transport=httpx.MockTransport(lambda _: response({}))) as http:
-        client = GitHubClient(http)
-        for bad_path, bad_sha in [
-            ("../evil.yml", sha),
-            (".github/workflows/ci.yml", "short"),
-        ]:
-            with pytest.raises(GitHubError, match="could not be verified"):
-                client.workflow_file("org/repo", bad_path, bad_sha)
-
-        with pytest.raises(GitHubError, match="contents are unavailable"):
-            client.workflow_file("org/repo", ".github/workflows/ci.yml", sha)
-
+@pytest.mark.parametrize(
+    ("path", "sha", "payload", "match"),
+    [
+        ("../evil.yml", "a" * 40, {}, "could not be verified"),
+        (".github/workflows/ci.yml", "short", {}, "could not be verified"),
+        (".github/workflows/ci.yml", "a" * 40, {}, "contents are unavailable"),
+        (
+            ".github/workflows/ci.yml",
+            "a" * 40,
+            {
+                "type": "file",
+                "encoding": "base64",
+                "content": github.base64.b64encode(b"x" * 201).decode("ascii"),
+                "sha": "a" * 40,
+            },
+            "could not be verified",
+        ),
+        (
+            ".github/workflows/ci.yml",
+            "a" * 40,
+            {"type": "file", "encoding": "base64", "content": "!!!", "sha": "a" * 40},
+            "could not be verified",
+        ),
+        (
+            ".github/workflows/ci.yml",
+            "a" * 40,
+            {
+                "type": "file",
+                "encoding": "base64",
+                "content": github.base64.b64encode(b"ok").decode("ascii"),
+                "sha": "0" * 40,
+            },
+            "could not be verified",
+        ),
+    ],
+)
+def test_workflow_file_rejects_invalid_inputs_and_payloads(
+    monkeypatch, path, sha, payload, match
+):
     monkeypatch.setattr(github, "MAX_WORKFLOW_BYTES", 200)
-    oversized = github.base64.b64encode(b"x" * 201).decode("ascii")
-    for payload in [
-        {"type": "file", "encoding": "base64", "content": oversized, "sha": sha},
-        {"type": "file", "encoding": "base64", "content": "!!!", "sha": sha},
-        {
-            "type": "file",
-            "encoding": "base64",
-            "content": github.base64.b64encode(b"ok").decode("ascii"),
-            "sha": "0" * 40,
-        },
-    ]:
-        with httpx.Client(
-            transport=httpx.MockTransport(lambda _, p=payload: response(p))
-        ) as http:
-            with pytest.raises(GitHubError, match="could not be verified"):
-                GitHubClient(http).workflow_file(
-                    "org/repo", ".github/workflows/ci.yml", sha
-                )
+    with mock_client(lambda _: response(payload)) as client:
+        with pytest.raises(GitHubError, match=match):
+            client.workflow_file("org/repo", path, sha)
 
 
 def test_merge_parents_and_baseline_attempts_validate_payloads():
-    with httpx.Client(
-        transport=httpx.MockTransport(lambda _: response({"parents": [{"sha": 123}]}))
-    ) as http:
+    with mock_client(lambda _: response({"parents": [{"sha": 123}]})) as client:
         with pytest.raises(GitHubError, match="invalid merge parents"):
-            GitHubClient(http).merge_parents("org/repo", "a" * 40)
+            client.merge_parents("org/repo", "a" * 40)
 
     def unexpected_request(request):
         pytest.fail(f"unexpected request {request.url}")
 
-    with httpx.Client(transport=httpx.MockTransport(unexpected_request)) as http:
-        client = GitHubClient(http)
+    with mock_client(unexpected_request) as client:
         for bad_attempts in (0, 4):
             with pytest.raises(GitHubError, match="exceeds three attempts"):
                 client.baseline_attempts(
                     "org/repo", github.Run(run(attempts=bad_attempts), [])
                 )
 
-    def capped_jobs(request):
-        return response({"total_count": 1000, "jobs": []})
-
-    with httpx.Client(transport=httpx.MockTransport(capped_jobs)) as http:
+    with mock_client(lambda _: response({"total_count": 1000, "jobs": []})) as client:
         with pytest.raises(GitHubError, match="listing was incomplete"):
-            GitHubClient(http).baseline_attempts("org/repo", github.Run(run(), []))
+            client.baseline_attempts("org/repo", github.Run(run(), []))
 
 
 def test_list_validates_total_count_and_notes_github_cap():
@@ -1015,19 +1052,18 @@ def test_list_validates_total_count_and_notes_github_cap():
     assert any("capped the jobs listing" in note for note in evidence.notes)
 
 
-def test_log_binary_at_cap_and_step_fallback_edge_paths(monkeypatch):
+def test_binary_log_at_cap_returns_unsupported_content(monkeypatch):
     monkeypatch.setattr(github, "MAX_LOG_BYTES", 5)
-    with httpx.Client(
-        transport=httpx.MockTransport(
-            lambda _: httpx.Response(200, content=b"ab\x00de")
-        )
-    ) as http:
-        client = GitHubClient(http)
+    with mock_client(lambda _: httpx.Response(200, content=b"ab\x00de")) as client:
         raw, status = client.baseline_log("org/repo", 20, 5)
         assert (raw, status) == (b"ab\x00de", "unsupported_content")
         assert client.log_text(raw, status) == ""
 
-    # Remaining total budget equals truncated job log, leaving 0 bytes for step log.
+
+def test_step_fallback_skips_when_total_budget_exhausted_and_propagates_422(
+    monkeypatch,
+):
+    monkeypatch.setattr(github, "MAX_LOG_BYTES", 5)
     monkeypatch.setattr(github, "MAX_TOTAL_LOG_BYTES", 5)
     step_called = False
 
@@ -1035,70 +1071,55 @@ def test_log_binary_at_cap_and_step_fallback_edge_paths(monkeypatch):
         def __iter__(self):
             yield b"123456789"
 
-    def exhausted_step_handler(request):
+    def fail_if_step_called(_):
         nonlocal step_called
-        if request.url.path.endswith("/runs/10"):
-            return response(run())
-        if request.url.path.endswith("/attempts/1/jobs"):
-            return response(
-                {
-                    "jobs": [
-                        {
-                            **job(),
-                            "steps": [
-                                {"number": 2, "name": "Tests", "conclusion": "failure"}
-                            ],
-                        }
-                    ]
-                }
-            )
-        if request.url.path.endswith("/jobs/20/logs"):
-            return httpx.Response(200, stream=ChunkedJobLog())
         step_called = True
         return httpx.Response(200, content=b"step")
 
-    evidence = collect(exhausted_step_handler)
+    evidence = collect(
+        single_failed_step_handler(
+            lambda _: httpx.Response(200, stream=ChunkedJobLog()),
+            fail_if_step_called,
+        )
+    )
     assert step_called is False
     assert evidence.runs[0].attempts[0].jobs[0].log_status == "truncated"
 
-    # Non-fallback preflight step status (422) propagates out of collect().
+    # Intentionally pins current `_job_log` propagation for non-fallback statuses (422).
     monkeypatch.setattr(github, "MAX_TOTAL_LOG_BYTES", 50)
-
-    def unrecoverable_step(request):
-        if request.url.path.endswith("/runs/10"):
-            return response(run())
-        if request.url.path.endswith("/attempts/1/jobs"):
-            return response(
-                {
-                    "jobs": [
-                        {
-                            **job(),
-                            "steps": [
-                                {"number": 2, "name": "Tests", "conclusion": "failure"}
-                            ],
-                        }
-                    ]
-                }
-            )
-        if request.url.path.endswith("/jobs/20/logs"):
-            return httpx.Response(
-                200, headers={"Content-Length": "100"}, content=b"too big"
-            )
-        assert request.url.path.endswith("/jobs/20/steps/2/logs")
-        return httpx.Response(422)
-
     with pytest.raises(GitHubError, match="HTTP 422"):
-        collect(unrecoverable_step)
+        collect(
+            single_failed_step_handler(
+                lambda _: httpx.Response(
+                    200, headers={"Content-Length": "100"}, content=b"too big"
+                ),
+                lambda _: httpx.Response(422),
+            )
+        )
 
 
-def test_collect_error_recovery_and_pr_discovery_guards(monkeypatch):
-    monkeypatch.setattr(github.time, "sleep", lambda _: None)
+@pytest.mark.parametrize(
+    ("route", "payload", "match"),
+    [
+        (
+            "actions/runs/10",
+            {"id": 10, "run_attempt": 1},
+            "unexpected evidence metadata",
+        ),
+        ("actions/runs/10/attempts/3", run(attempts=1), "attempt does not exist"),
+        (
+            "pull/12",
+            {"number": 12, "head": {"sha": None}, "base": {"sha": "base"}},
+            "head and base SHAs",
+        ),
+    ],
+)
+def test_collect_rejects_missing_or_invalid_run_and_pr_metadata(route, payload, match):
+    with pytest.raises(GitHubError, match=match):
+        collect(lambda _: response(payload), route)
 
-    # Missing required metadata key is normalized to GitHubError.
-    with pytest.raises(GitHubError, match="unexpected evidence metadata"):
-        collect(lambda _: response({"id": 10, "run_attempt": 1}))
 
-    # Associated PR 404 is noted; non-partial 401 re-raises.
+def test_collect_associated_pr_notes_404_and_propagates_401():
     def pr_404(request):
         if request.url.path.endswith("/runs/10"):
             return response(run(pull_requests=[{"number": 12}]))
@@ -1118,22 +1139,11 @@ def test_collect_error_recovery_and_pr_discovery_guards(monkeypatch):
     with pytest.raises(GitHubError, match="authentication"):
         collect(pr_401)
 
-    # Attempt beyond latest run_attempt raises a clear error.
-    with pytest.raises(GitHubError, match="attempt does not exist"):
-        collect(lambda _: response(run(attempts=1)), "actions/runs/10/attempts/3")
 
-    # PR with non-string head/base SHA is rejected.
-    with pytest.raises(GitHubError, match="head and base SHAs"):
-        collect(
-            lambda r: (
-                response({"number": 12, "head": {"sha": None}, "base": {"sha": "base"}})
-                if r.url.path.endswith("/pulls/12")
-                else response({"workflow_runs": []})
-            ),
-            "pull/12",
-        )
-
-    # PR discovery handles empty runs, head_branch filtering, and partial errors.
+def test_pr_discovery_filters_branch_recovers_partial_error_and_propagates_401(
+    monkeypatch,
+):
+    monkeypatch.setattr(github.time, "sleep", lambda _: None)
     pr = {
         "number": 12,
         "head": {"sha": "head", "ref": "feature"},
