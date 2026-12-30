@@ -374,3 +374,83 @@ def test_save_failure_preserves_cli_json_stdout(tmp_path, monkeypatch, problem):
     assert "unexpected token value" not in res.stderr
     if problem != "storage":
         assert not path.exists()
+
+
+def test_clean_primary_signature_kept_with_redacted_sibling_test_id(tmp_path):
+    from failmatrix.classification import Classification, classify_log
+    from failmatrix.grouping import _supported
+    from failmatrix.history import models as hmodels
+    from failmatrix.security import REDACTED, Redactor
+
+    log = (
+        "FAILED tests/test_a.py::test_clean - AssertionError: expected 1 got 2\n"
+        "FAILED tests/test_b.py::test_helper[token=abc] - ValueError: nope\n"
+    )
+    redactor = Redactor()
+    cls = classify_log(log, "downloaded", include_additional=True)
+    assert cls.primary_test_id == "tests/test_a.py::test_clean"
+    assert cls.fingerprint is not None
+
+    sigs = hmodels._signatures(cls, redactor)
+    assert sigs == ((cls.fingerprint, "test"),)
+
+    # Grouping stays consistent when a sibling test_id contains [redacted].
+    redacted_sibling = Classification(
+        "downloaded",
+        cls.category,
+        cls.message,
+        ("tests/test_a.py::test_clean", f"tests/test_b.py::test_helper[{REDACTED}]"),
+        cls.exception_type,
+        cls.stack_trace,
+        fingerprint=cls.fingerprint,
+        primary_test_id=cls.primary_test_id,
+    )
+    assert _supported(redacted_sibling)
+
+    # Failures whose own primary_test_id, message, or stack_trace triggers redaction
+    # are still excluded from history and grouping.
+    dirty_primary = classify_log(
+        "FAILED tests/test_b.py::test_helper[token=abc] - AssertionError: bad\n",
+        "downloaded",
+    )
+    assert hmodels._signatures(dirty_primary, redactor) == ()
+
+    dirty_message = classify_log(
+        "FAILED tests/test_a.py::test_clean - AssertionError: token=abc\n",
+        "downloaded",
+    )
+    assert hmodels._signatures(dirty_message, redactor) == ()
+
+    dirty_trace = Classification(
+        "downloaded",
+        "test",
+        "AssertionError: bad",
+        ("tests/test_a.py::test_clean",),
+        "AssertionError",
+        ('File "/tmp/token=abc/test_a.py", line 10',),
+        fingerprint=cls.fingerprint,
+        primary_test_id="tests/test_a.py::test_clean",
+    )
+    assert hmodels._signatures(dirty_trace, redactor) == ()
+    assert not _supported(
+        Classification(
+            "downloaded",
+            "test",
+            "AssertionError: bad",
+            (f"tests/test_a.py::test_clean[{REDACTED}]",),
+            "AssertionError",
+            (),
+            fingerprint=cls.fingerprint,
+            primary_test_id=f"tests/test_a.py::test_clean[{REDACTED}]",
+        )
+    )
+
+    # Persisting into SQLite stores only the clean primary signature, never secrets.
+    path = tmp_path / "history.sqlite"
+    SQLiteStore(path).save(REPO, records(sample(log=log), redactor))
+    rows = SQLiteStore(path).query()
+    assert len(rows) == 1
+    assert rows[0]["fingerprint"] == cls.fingerprint
+    raw_db = path.read_bytes()
+    assert b"token=abc" not in raw_db
+    assert REDACTED.encode("ascii") not in raw_db
