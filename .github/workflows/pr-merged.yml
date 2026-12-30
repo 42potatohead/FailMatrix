@@ -66,7 +66,19 @@ jobs:
               subprocess.run(
                   [
                       "gh", "api", "--method", "POST", endpoint, "--raw-field",
-                      f"body=Thanks @{author} for contributing to FailMatrix!\n\n{marker}",
+                      'body=Successfully merged! \U0001f389\n'
+                      '\n'
+                      f'Thank you @{author} for contributing to FailMatrix.\n'
+                      'Your time and effort in improving this project\n'
+                      'are truly appreciated.\n'
+                      '\n'
+                      'If you find FailMatrix useful, consider giving the\n'
+                      '[repository a star](https://github.com/Mohit-25-tech/FailMatrix) \u2b50\n'
+                      'to support the project.\n'
+                      '\n'
+                      'Looking forward to your future contributions! \U0001f680\n'
+                      '\n'
+                      f"{marker}",
                   ],
                   stdout=subprocess.DEVNULL,
                   check=True,
