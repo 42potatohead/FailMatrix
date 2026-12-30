@@ -394,6 +394,9 @@ class GitHubClient:
     def _get(self, path: str) -> dict[str, Any]:
         return self._page(API.join(path))[0]
 
+    def repository_metadata(self, target: Target) -> dict[str, Any]:
+        return self._get(f"/repos/{target.repository}")
+
     @staticmethod
     def _items(payload: dict[str, Any], key: str) -> list[dict[str, Any]]:
         items = payload.get(key)

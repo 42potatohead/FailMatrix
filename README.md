@@ -115,6 +115,12 @@ Attribution: suspected PR regression
 }
 ```
 
+## Local history
+
+On `main`, pass `--save-history` to ingest to persist sanitized fingerprints
+and execution metadata locally, then query with `failmatrix history`. See the
+[history guide](docs/HISTORY_STORAGE.md) for filters, privacy and deletion.
+
 ## How to read the results
 
 On `main`, reports can show additional diagnoses from the same job when
