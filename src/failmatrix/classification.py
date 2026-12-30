@@ -153,6 +153,30 @@ _RULES = tuple(
 _GENERIC = re.compile(
     r"^(?:error|fatal)(?:\b|:)|:\d+(?::\d+)?:\s+(?:error|fatal)\b", re.I
 )
+_ERROR_MARKER = re.compile(r"^(?:##\[error\]|::error(?: [^:]*)?::)\s*")
+_ERROR_PREFIX = re.compile(r"^error:\s*", re.I)
+_PYTEST_E = re.compile(r"^E\s{2,}")
+_NPM_CODE = re.compile(r"^npm (?:error|ERR!) code \S+$", re.I)
+_COLON_DIAG = re.compile(r":\d+:\d+:")
+_TS_CODE = re.compile(r"\bTS\d{4}\b", re.I)
+# Strict superset of lowercase literals across _EXCEPTION, _RULES, and _GENERIC
+# so ordinary informational lines can be skipped with fast C substring checks.
+_CLASSIFY_LITERALS = tuple(
+    (
+        "error|exception|fail|fatal|assert|429|toomanyrequests:|rate limit|capacity"
+        "|denied|permitted|eacces|http 401|http 403|memory|oomkilled|enomem|enospc"
+        "|no space|timed out|timeout|deadline exceeded|time limit|connection|resolve"
+        "|econn|enotfound|eai_again|unreachable|certificate verify"
+        "|no matching distribution|version that satisfies|resolutionimpossible"
+        "|unsatisfiable|cannot find module|err_module_not_found|eresolve"
+        "|incompatible type|not assignable|arg-type|assignment|return-value|call-arg"
+        "|union-attr|attr-defined|override|operator|name-defined|valid-type"
+        "|import-not-found|found |reformat|invalid |unknown |configuration"
+        "|unrecognized arguments|yaml|missing required|compilation|undefined reference"
+        "|linker command|could not compile|title |policy |gh013:|cla "
+        "|contributor license|ruleset|regression|threshold"
+    ).split("|")
+)
 _SUPPORTED = {"downloaded", "truncated", "timed_out", "interrupted"}
 
 
@@ -319,46 +343,90 @@ def classify_log(
             failed_step.casefold().removeprefix("run ")
         )
 
+    has_ansi = "\x1b" in log
+    active_literals: tuple[str, ...]
+    if has_ansi:
+        active_literals = _CLASSIFY_LITERALS
+        check_colon_diag = True
+        check_ts_code = True
+    else:
+        log_lower = log.lower()
+        active_literals = tuple(lit for lit in _CLASSIFY_LITERALS if lit in log_lower)
+        check_colon_diag = ":" in log and bool(_COLON_DIAG.search(log))
+        check_ts_code = "ts" in log_lower and bool(_TS_CODE.search(log))
+
     test_id = None
     trace: list[str] = []
     source_assertion = None
     cleanup = False
     attach_frames = False
     for raw in lines:
-        content = _TIMESTAMP.sub("", _ANSI.sub("", raw))
+        content = _ANSI.sub("", raw) if has_ansi and "\x1b" in raw else raw
+        if content and "0" <= content[0] <= "9":
+            content = _TIMESTAMP.sub("", content)
         line = content.strip()
-        if line == "::endgroup::" or line.startswith("::group::"):
+        if not line:
             continue
-        if line == "##[endgroup]":
-            preamble_depth = max(0, preamble_depth - 1)
-            continue
-        if line.startswith("##[group]"):
-            label = line.removeprefix("##[group]").strip()
-            runner_header = preamble_depth == 0 and label.lower().startswith(
-                ("run ", "post ")
-            )
-            if runner_header or preamble_depth:
-                # The runner closes its command preamble before step output. A group
-                # of the step itself isn't counted, since a step can leave it open.
-                preamble_depth += 1
-            if runner_header:
-                # Keep the label until the next runner step header.
-                step = label
-                step_ids = []
-                confirmed_ids = []
-                test_id = None
-                trace = []
-                source_assertion = None
-                attach_frames = False
-                cleanup = label.lower().startswith("post ")
-            continue
-        if line.lower().startswith("post job cleanup"):
+        first = line[0]
+        if first in "#:":
+            if line == "::endgroup::" or line.startswith("::group::"):
+                continue
+            if line == "##[endgroup]":
+                preamble_depth = max(0, preamble_depth - 1)
+                continue
+            if line.startswith("##[group]"):
+                label = line.removeprefix("##[group]").strip()
+                runner_header = preamble_depth == 0 and label.lower().startswith(
+                    ("run ", "post ")
+                )
+                if runner_header or preamble_depth:
+                    # The runner closes its command preamble before step output. A group
+                    # of the step itself isn't counted, since a step can leave it open.
+                    preamble_depth += 1
+                if runner_header:
+                    # Keep the label until the next runner step header.
+                    step = label
+                    step_ids = []
+                    confirmed_ids = []
+                    test_id = None
+                    trace = []
+                    source_assertion = None
+                    attach_frames = False
+                    cleanup = label.lower().startswith("post ")
+                continue
+        if first in "Pp" and line.lower().startswith("post job cleanup"):
             cleanup = True
-        if cleanup or not line or _NOISE.match(line) or _DIAGNOSTIC_WARNING.match(line):
             continue
-        marked_error = line.startswith(("##[error]", "::error"))
-        line = re.sub(r"^(?:##\[error\]|::error(?: [^:]*)?::)\s*", "", line)
-        if _NOISE.match(re.sub(r"^error:\s*", "", line, flags=re.I)):
+        if cleanup:
+            continue
+        marked_error = first in "#:" and line.startswith(("##[error]", "::error"))
+        is_traceback = line.startswith("Traceback (most recent call last):")
+        if (
+            not marked_error
+            and not attach_frames
+            and first not in "_>●✕-"
+            and not is_traceback
+            and ".py:" not in line
+            and not (content and content[0].isspace() and _FRAME.match(content))
+        ):
+            low = line.lower()
+            matched_hint = any(lit in low for lit in active_literals)
+            if not matched_hint:
+                if check_colon_diag and ":" in line and _COLON_DIAG.search(line):
+                    matched_hint = True
+                elif check_ts_code and "ts" in low and _TS_CODE.search(line):
+                    matched_hint = True
+            if not matched_hint:
+                attach_frames = False
+                continue
+        if _NOISE.match(line) or _DIAGNOSTIC_WARNING.match(line):
+            continue
+        if marked_error:
+            line = _ERROR_MARKER.sub("", line)
+            if not line or _NOISE.match(_ERROR_PREFIX.sub("", line)):
+                continue
+            is_traceback = line.startswith("Traceback (most recent call last):")
+        elif line[:6].lower() == "error:" and _NOISE.match(_ERROR_PREFIX.sub("", line)):
             continue
 
         summary = _PYTEST.match(line)
@@ -385,11 +453,11 @@ def classify_log(
             if test_id not in step_ids:
                 step_ids.append(test_id)
             trace = []
-        if line.startswith("Traceback (most recent call last):"):
+        if is_traceback:
             trace = [line]
             continue
-        pytest_frame = _PYTEST_FRAME.match(line)
-        if _FRAME.match(content) or pytest_frame:
+        pytest_frame = _PYTEST_FRAME.match(line) if ".py:" in line else None
+        if (content and content[0].isspace() and _FRAME.match(content)) or pytest_frame:
             frame = line
             if pytest_frame:
                 filename, number, function = pytest_frame.groups()
@@ -412,7 +480,8 @@ def classify_log(
         message = (summary[2] or line) if summary else line
         if test and test[1]:
             message = f"--- FAIL: {test_id}"
-        message = re.sub(r"^E\s{2,}", "", message)
+        if message.startswith("E"):
+            message = _PYTEST_E.sub("", message)
         if message == "AssertionError" and source_assertion and not summary:
             message = f"AssertionError: {source_assertion}"
         exception = _EXCEPTION.match(message)
@@ -447,7 +516,7 @@ def classify_log(
             strength = 2
         if test and not exception:
             strength = 2
-        if re.match(r"^npm (?:error|ERR!) code \S+$", message, re.I):
+        if _NPM_CODE.match(message):
             strength = 2
         candidate = _Finding(
             category,
