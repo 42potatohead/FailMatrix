@@ -976,6 +976,17 @@ def test_merge_parents_and_baseline_attempts_validate_payloads():
         with pytest.raises(GitHubError, match="invalid merge parents"):
             GitHubClient(http).merge_parents("org/repo", "a" * 40)
 
+    def unexpected_request(request):
+        pytest.fail(f"unexpected request {request.url}")
+
+    with httpx.Client(transport=httpx.MockTransport(unexpected_request)) as http:
+        client = GitHubClient(http)
+        for bad_attempts in (0, 4):
+            with pytest.raises(GitHubError, match="exceeds three attempts"):
+                client.baseline_attempts(
+                    "org/repo", github.Run(run(attempts=bad_attempts), [])
+                )
+
     def capped_jobs(request):
         return response({"total_count": 1000, "jobs": []})
 
